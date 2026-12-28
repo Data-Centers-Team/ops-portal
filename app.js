@@ -117,6 +117,47 @@ function camButton(attr) {
   return `<label class="cam" title="Take photo">📷<input type="file" accept="image/*" capture="environment" ${attr}></label>`;
 }
 
+/* ---------------- personal PIN ---------------- */
+// Each person has a 6-digit PIN, different from everybody else's. It is asked to start a
+// checklist, to sign it, and for the engineer to concur. The database checks it; the page never sees it.
+function pinPrompt(title, sub) {
+  return new Promise(done => {
+    const m = modal(`<h2>${title}</h2>${sub ? `<div class="small muted" style="margin-bottom:10px">${sub}</div>` : ""}
+      <form id="pinf"><input type="password" id="pin1" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code"
+        placeholder="PIN — 6 digits / الرقم السري" style="width:100%;font-size:22px;letter-spacing:6px;text-align:center" required>
+      <div class="row" style="margin-top:12px"><button class="btn pri">OK / تأكيد</button><button type="button" class="btn" data-close>Cancel / إلغاء</button></div></form>`);
+    let sent = false;
+    const obs = new MutationObserver(() => { if (!document.body.contains(m)) { obs.disconnect(); if (!sent) done(null); } });
+    obs.observe(document.body, { childList: true });
+    setTimeout(() => $("#pin1", m).focus(), 60);
+    $("#pinf", m).onsubmit = e => {
+      e.preventDefault();
+      const v = $("#pin1", m).value.trim();
+      if (!/^\d{6}$/.test(v)) return toast("The PIN is 6 digits / الرقم السري 6 أرقام", true);
+      sent = true; closeModal(); done(v);
+    };
+  });
+}
+function pinView(hasPin) {
+  const m = modal(`<h2>${hasPin ? "Change my PIN" : "Set my PIN"}<span class="ar">${hasPin ? "تغيير الرقم السري" : "إنشاء الرقم السري"}</span></h2>
+    <div class="small muted" style="margin-bottom:10px">Your PIN confirms it is really you when you start or sign a checklist, or concur as engineer. 6 digits, not shared with anyone, and different from everyone else's PIN.
+      <span class="ar">الرقم السري يثبت أنك أنت عند بدء القائمة أو توقيعها أو اعتمادها كمهندس. 6 أرقام، لا تشاركه مع أحد، ويجب أن يختلف عن أرقام الزملاء.</span></div>
+    <form id="spf">${hasPin ? `<label class="f">Current PIN / الرقم الحالي<input type="password" id="sp0" inputmode="numeric" maxlength="6" required></label>` : ""}
+      <label class="f">New PIN / الرقم الجديد<input type="password" id="sp1" inputmode="numeric" maxlength="6" required></label>
+      <label class="f">Repeat new PIN / أعد كتابة الرقم الجديد<input type="password" id="sp2" inputmode="numeric" maxlength="6" required></label>
+      <button class="btn pri">Save PIN / حفظ</button></form>`);
+  $("#spf", m).onsubmit = async e => {
+    e.preventDefault();
+    const a = $("#sp1", m).value.trim(), b = $("#sp2", m).value.trim();
+    if (!/^\d{6}$/.test(a)) return toast("The PIN must be 6 digits / الرقم السري 6 أرقام", true);
+    if (a !== b) return toast("The two PINs are not the same / الرقمان غير متطابقين", true);
+    const r = await q(sb.rpc("set_my_pin", { p_old: hasPin ? $("#sp0", m).value.trim() : null, p_new: a }));
+    if (!r.ok) return toast(r.error, true);
+    S.hasPin = true; closeModal(); toast("PIN saved / تم حفظ الرقم السري");
+  };
+}
+const needsPin = () => S.me && ["technician", "engineer"].includes(S.me.job || "");
+
 /* ---------------- idle sign-out ---------------- */
 let idleT = 0;
 function bumpIdle() {
@@ -177,6 +218,7 @@ async function boot(session) {
     q(sb.from("profiles").select("id,full_name,role,is_dc,active,site,phone,cm_role,job").order("full_name"))
   ]);
   S.sites = sites; S.settings = settings || {}; S.people = people; document.title = BRAND();
+  S.hasPin = await sb.rpc("my_pin_status").then(r => !!r.data, () => false);
   const saved = localStorage.getItem("dc_site");
   S.site = saved !== null && (saved === "" || sites.some(s => s.id === saved)) ? saved : (S.me.site || (sites[0] || {}).id || "");
   shell(); bumpIdle(); route();
@@ -219,12 +261,13 @@ function shell() {
       <select id="siteSel" aria-label="Site">${siteOptions(S.site, true)}</select>
       <div class="grow"></div>
       <div class="who">${esc(S.me.full_name || showPhone(S.me.phone))}<br><span style="opacity:.7">${esc(S.me.role)}</span></div>
-      <button class="hbtn" id="chpw" title="Change password">🔑</button><button class="hbtn" id="logout">Sign out</button></div>
+      <button class="hbtn" id="mypin" title="My PIN / الرقم السري">🔢 PIN</button><button class="hbtn" id="chpw" title="Change password">🔑</button><button class="hbtn" id="logout">Sign out</button></div>
     <nav>${NAV.filter(n => n[0] !== "admin" || isAdmin()).map(n => `<a href="#${n[0]}" data-nav="${n[0]}">${n[1]}<span class="dot hide" id="dot-${n[0]}"></span></a>`).join("")}</nav>
     </header><main id="view"></main>`;
   $("#siteSel").onchange = e => setSite(e.target.value);
   $("#logout").onclick = () => sb.auth.signOut();
   $("#chpw").onclick = () => passwordView(false);
+  $("#mypin").onclick = () => pinView(S.hasPin);
   refreshDots();
 }
 function setSite(id) { S.site = id; localStorage.setItem("dc_site", id); const s = $("#siteSel"); if (s) s.value = id; route(); }
@@ -259,7 +302,7 @@ async function viewHome() {
   const t = dayStr();
   const from = new Date(t + "T00:00:00+02:00").toISOString();
   let qi = sb.from("issues").select("id,severity,title,site,opened_at,status").neq("status", "closed").order("opened_at", { ascending: false });
-  let qr = sb.from("checklist_runs").select("id,site,shift,tech_name,signed_at,started_at").gte("started_at", from).order("started_at", { ascending: false });
+  let qr = sb.from("checklist_runs").select("id,site,kind,shift,tech_name,signed_at,started_at,eng_decision,eng_name").gte("started_at", from).order("started_at", { ascending: false });
   let qm = sb.from("mfa_log").select("id,site,time_in,custodian,purpose,component_id").is("time_out", null);
   let qk = sb.from("rack_usage").select("u_total,used_u,kw_cap,kw_used").eq("active", true);
   let qc = sb.from("changes").select("id,status,steps,step,requested_by,planned_start").in("status", ["pending", "approved", "in_progress", "completed"]);
@@ -289,8 +332,8 @@ async function viewHome() {
       ${iss.slice(0, 8).map(i => `<tr class="click" data-issue="${i.id}"><td>${sevBadge(i.severity)}</td><td>${esc(i.title)}</td><td>${esc(i.site)}</td><td class="nowrap">${age(i.opened_at)}</td></tr>`).join("")}</table></div>`
       : `<div class="card muted">No open issues 👍</div>`}
     <h2>Today's checklists</h2>
-    ${runs.length ? `<div class="tw"><table class="t"><tr><th>Site</th><th>Shift</th><th>Technician</th><th>Started</th><th>Status</th></tr>
-      ${runs.map(r => `<tr class="click" data-run="${r.id}"><td>${esc(r.site)}</td><td>${esc(r.shift)}</td><td>${esc(r.tech_name)}</td><td>${fmtT(r.started_at)}</td><td>${r.signed_at ? `<span class="badge b-ok">Signed ${fmtT(r.signed_at)}</span>` : `<span class="badge b-wait">In progress</span>`}</td></tr>`).join("")}</table></div>`
+    ${runs.length ? `<div class="tw"><table class="t"><tr><th>Site</th><th>Shift</th><th>Technician</th><th>Started</th><th>Status</th><th>Engineer</th></tr>
+      ${runs.map(r => `<tr class="click" data-run="${r.id}"><td>${esc(r.site)}</td><td>${esc(r.shift)}</td><td>${esc(r.tech_name)}</td><td>${fmtT(r.started_at)}</td><td>${r.signed_at ? `<span class="badge b-ok">Signed ${fmtT(r.signed_at)}</span>` : `<span class="badge b-wait">In progress</span>`}</td><td>${concurBadge(r)}</td></tr>`).join("")}</table></div>`
       : `<div class="card muted">No checklist started today.${canEdit() ? ` <a href="#check">Start one</a>` : ""}</div>`}`;
   $$("[data-go]").forEach(b => b.onclick = () => location.hash = b.dataset.go);
   const nr = $("#nread"); if (nr) nr.onclick = async () => { await q(sb.from("notifications").update({ read_at: new Date().toISOString() }).is("read_at", null)); route(); };
@@ -316,6 +359,9 @@ async function viewCheck() {
       <div class="tile ${round && round.signed_at ? "good" : "warn"}"><div class="v">${round ? (round.signed_at ? "Done" : "Started") : "Due"}</div>
         <div class="l">Engineer monthly round — ${esc(new Date().toLocaleDateString("en-GB", { timeZone: TZ, month: "long", year: "numeric" }))}${round ? ` · ${esc(round.tech_name)}` : ""}</div></div>
     </div>
+    ${needsPin() && !S.hasPin ? `<div class="card" style="border-left:5px solid var(--acc);margin-bottom:10px"><b>Set your personal PIN first</b><span class="ar">أنشئ رقمك السري أولًا</span>
+      <div class="small muted">You need it to start and sign checklists${S.me.job === "engineer" ? " and to concur" : ""}. / تحتاجه لبدء القائمة وتوقيعها${S.me.job === "engineer" ? " واعتمادها" : ""}.</div>
+      <button class="btn acc" id="setpin" style="margin-top:8px">🔢 Set my PIN / إنشاء الرقم السري</button></div>` : ""}
     ${canShift || canRound ? `<div class="card"><form id="nf" class="row" style="align-items:flex-end">
       <div class="grow"><div class="small muted">On duty</div><b>${esc(S.me.full_name)}</b> · ${esc(showPhone(S.me.phone) || "")}${job ? ` · ${esc(JOBS[job])}` : ""}</div>
       <label class="f">Type<select id="nk">${canShift ? `<option value="shift">${KIND.shift}</option>` : ""}${canRound ? `<option value="engineer_round">${KIND.engineer_round}</option>` : ""}</select></label>
@@ -324,11 +370,12 @@ async function viewCheck() {
       <div class="small muted" style="margin-top:6px">Your name and mobile are recorded as the person on duty. Each shift the portal picks one item in every room at random that needs a photo, even when everything is normal.</div></div>`
       : canEdit() ? `<div class="card small">Your account has no job set (Technician or Engineer). Ask the admin to set it in Admin → Users.</div>` : ""}
     <h2>Recent checklists</h2>
-    ${runs.length ? `<div class="tw"><table class="t"><tr><th>Date</th><th>Type</th><th>Shift</th><th>On duty</th><th>Mobile</th><th>Status</th></tr>
+    ${runs.length ? `<div class="tw"><table class="t"><tr><th>Date</th><th>Type</th><th>Shift</th><th>On duty</th><th>Mobile</th><th>Status</th><th>Engineer</th></tr>
     ${runs.map(r => `<tr class="click" data-run="${r.id}"><td class="nowrap">${fmtDT(r.started_at)}</td><td>${r.kind === "engineer_round" ? `<span class="badge b-low">Engineer round</span>` : "Shift"}</td><td>${r.kind === "engineer_round" ? "" : esc(r.shift)}</td><td>${esc(r.tech_name)}</td><td class="nowrap">${esc(showPhone(r.tech_phone) || "")}</td>
-      <td>${r.signed_at ? `<span class="badge b-ok">Signed ${fmtDT(r.signed_at)}</span>` : `<span class="badge b-wait">In progress</span>`}</td></tr>`).join("")}</table></div>`
+      <td>${r.signed_at ? `<span class="badge b-ok">Signed ${fmtDT(r.signed_at)}</span>` : `<span class="badge b-wait">In progress</span>`}</td><td>${concurBadge(r)}</td></tr>`).join("")}</table></div>`
       : `<div class="card muted">No checklists yet.</div>`}`;
   $$("[data-run]").forEach(r => r.onclick = () => location.hash = "run/" + r.dataset.run);
+  const sp = $("#setpin"); if (sp) sp.onclick = () => pinView(false);
   const nf = $("#nf");
   if (nf) {
     const sync = () => { $("#nsl").style.display = $("#nk").value === "shift" ? "" : "none"; };
@@ -336,7 +383,11 @@ async function viewCheck() {
     nf.onsubmit = async e => {
       e.preventDefault();
       const kind = $("#nk").value;
-      const r = await q(sb.from("checklist_runs").insert({ site: S.site, kind, shift: kind === "shift" ? $("#ns").value : "Morning", tech_name: S.me.full_name, created_by: S.user.id }).select("id").single());
+      if (!S.hasPin) return pinView(false);
+      const pin = await pinPrompt(`Start as ${esc(S.me.full_name)}`, "Enter your personal PIN to put your name on this checklist. / أدخل رقمك السري لتسجيل اسمك على هذه القائمة.");
+      if (!pin) return;
+      const r = await q(sb.rpc("start_run_pin", { p_site: S.site, p_kind: kind, p_shift: kind === "shift" ? $("#ns").value : "Morning", p_pin: pin }));
+      if (!r.ok) return toast(r.error, true);
       location.hash = "run/" + r.id;
     };
   }
@@ -346,9 +397,10 @@ async function viewRun(id) {
   id = +id;
   const run = await q(sb.from("checklist_runs").select("*").eq("id", id).maybeSingle());
   if (!run) { $("#view").innerHTML = `<div class="card">Checklist not found.</div>`; return; }
-  const [items, results] = await Promise.all([
+  const [items, results, tools] = await Promise.all([
     q(sb.from("checklist_items").select("*").eq("active", true).or(`site.is.null,site.eq.${run.site}`).order("sort").order("id")),
-    q(sb.from("checklist_results").select("*").eq("run_id", id))]);
+    q(sb.from("checklist_results").select("*").eq("run_id", id)),
+    sb.from("tool_issues").select("*").eq("run_id", id).order("id").then(r => r.data || [])]);
   const R = {}; results.forEach(r => R[r.item_id] = r);
   await loadPhotos(results.map(r => r.photo_id));
   const locked = !!run.signed_at && !isAdmin();
@@ -378,7 +430,9 @@ async function viewRun(id) {
       · <span id="prog"></span></div>
     ${!editable && !run.signed_at ? `<div class="card small" style="margin-top:10px">Only the person on duty who started this checklist (or an admin) can fill it.</div>` : ""}
     <div id="items">${areas.map(a => { const f = items.find(i => i.area === a); return `<div class="area">${esc(a)}${f && f.area_ar ? `<span class="ar">${esc(f.area_ar)}</span>` : ""}</div>` + items.filter(i => i.area === a).map(itemHTML).join(""); }).join("")}</div>
-    ${editable && !run.signed_at ? `<div class="stick"><button class="btn ok" id="sign">✍ Sign & lock checklist</button></div>` : ""}`;
+    ${toolIssuesHTML(run, tools, editable && !run.signed_at)}
+    ${concurHTML(run)}
+    ${editable && !run.signed_at ? `<div class="stick"><button class="btn ok" id="sign">✍ Sign & lock checklist<span class="small" style="opacity:.85"> · توقيع</span></button></div>` : ""}`;
 
   const prog = () => {
     const done = items.filter(i => R[i.id] && R[i.id].ok !== null && R[i.id].ok !== undefined).length;
@@ -424,7 +478,11 @@ async function viewRun(id) {
   $$(".ph img").forEach(img => img.onclick = () => showImg(img.src));
   const sign = $("#sign");
   if (sign) sign.onclick = async () => {
-    const res = await q(sb.rpc("sign_run", { p_id: id }));
+    if (!S.hasPin) return pinView(false);
+    const pin = await pinPrompt("Sign & lock checklist", `Signing as <b>${esc(run.tech_name)}</b>. Enter your personal PIN. / التوقيع باسم ${esc(run.tech_name)}. أدخل رقمك السري.`);
+    if (!pin) return;
+    const res = await q(sb.rpc("sign_run_pin", { p_id: id, p_pin: pin }));
+    if (res.pin_error) return toast(res.pin_error, true);
     if (!res.ok) {
       items.forEach(i => {
         const r = R[i.id] || {};
@@ -436,15 +494,17 @@ async function viewRun(id) {
     }
     toast("Checklist signed ✓"); route();
   };
-  $("#prt").onclick = () => printRun(run, items, R, PH);
+  $("#prt").onclick = () => printRun(run, items, R, PH, tools);
+  wireToolIssues(run, tools);
+  wireConcur(run);
   const del = $("#del");
   if (del) del.onclick = async () => {
     if (!confirm("Delete this checklist and all its answers?")) return;
     await q(sb.from("checklist_runs").delete().eq("id", id)); location.hash = "check";
   };
 }
-function printRun(run, items, R, PH) {
-  PH = PH || new Set();
+function printRun(run, items, R, PH, tools) {
+  PH = PH || new Set(); tools = tools || [];
   printHTML(`<h1>${esc(BRAND())} — ${run.kind === "engineer_round" ? "Engineer Monthly Round" : "Daily Checklist"}</h1>
     <div class="meta">Site: <b>${esc(siteName(run.site))}</b> · ${run.kind === "engineer_round" ? "Month: <b>" + esc((run.round_month || "").slice(0, 7)) + "</b>" : "Shift: <b>" + esc(run.shift) + "</b>"} · On duty: <b>${esc(run.tech_name)}</b> · Mobile: <b>${esc(showPhone(run.tech_phone) || "")}</b><br>
     Started: ${fmtDT(run.started_at)} · ${run.signed_at ? "Signed: " + fmtDT(run.signed_at) : "NOT SIGNED"}</div>
@@ -453,7 +513,94 @@ function printRun(run, items, R, PH) {
       <td>${r.ok === true ? "OK" : r.ok === false ? "<b>NOT OK</b>" : "—"}</td>
       <td>${r.value ?? ""} ${r.value !== null && r.value !== undefined ? esc(i.unit || "") : ""}</td><td>${esc(r.note || "")}</td>
       <td>${r.photo_id && photoCache[r.photo_id] ? `<img src="${photoCache[r.photo_id]}">` : PH.has(i.id) ? "<b>MISSING</b>" : ""}</td></tr>`; }).join("")}</table>
+    <h2 style="margin-top:16px">Tool issues (laptop / Fluke / other)</h2>
+    ${tools.length ? `<table><tr><th>#</th><th>Time</th><th>Tool</th><th>Tool ID</th><th>Condition</th><th>Description</th><th>Reported by</th><th>Status</th></tr>
+      ${tools.map((x, n) => `<tr><td>${n + 1}</td><td>${fmtDT(x.created_at)}</td><td>${esc(TOOLS[x.tool][1])}</td><td>${esc(x.tool_tag || "")}</td><td>${esc(TCOND[x.condition][1])}</td><td dir="auto">${esc(x.description)}</td><td>${esc(x.reporter_name || "")}</td><td>${x.status === "closed" ? "Closed" : "Open"}</td></tr>`).join("")}</table>` : `<p>No tool issues reported on this checklist.</p>`}
+    <h2 style="margin-top:16px">Night shift responsible engineer — concurrence</h2>
+    <table><tr><th>Engineer</th><td>${esc(run.eng_name || "—")}</td></tr><tr><th>Decision</th><td><b>${run.eng_decision === "concur" ? "Concurred" : run.eng_decision === "not_concur" ? "NOT concurred" : "Pending"}</b></td></tr>
+      <tr><th>Comments</th><td dir="auto">${esc(run.eng_comment || "")}</td></tr><tr><th>Date / time</th><td>${run.eng_at ? fmtDT(run.eng_at) + " — confirmed with the engineer's personal PIN" : ""}</td></tr></table>
     <p style="margin-top:14px">Printed ${fmtDT(new Date())} by ${esc(S.me.full_name)}</p>`);
+}
+
+/* ---------------- tool issues (Arabic first, for technicians) ---------------- */
+const TOOLS = { laptop: ["لابتوب", "Laptop"], fluke: ["جهاز قياس Fluke", "Fluke meter"], other: ["أداة أخرى", "Other tool"] };
+const TCOND = {
+  not_working: ["لا تعمل", "Not working"], partial: ["تعمل جزئيًا", "Partially working"], damaged: ["تالفة / مكسورة", "Damaged / broken"],
+  battery: ["مشكلة في البطارية أو الشاحن", "Battery / charger problem"], calibration: ["تحتاج معايرة", "Needs calibration"], missing: ["مفقودة", "Missing"]
+};
+function toolIssuesHTML(run, tools, canAdd) {
+  const canClose = isAdmin() || (S.me.job === "engineer" && canEdit());
+  return `<div class="card" dir="rtl" lang="ar" style="margin-top:16px;border-right:5px solid var(--acc)">
+    <h2 style="margin-top:0">🔧 بلاغ أعطال الأدوات<span class="small muted" style="display:block;direction:ltr;text-align:right">Tool issues — laptop / Fluke / other tools</span></h2>
+    ${canAdd ? `<div class="small muted" style="margin-bottom:8px">إذا كان هناك عطل في اللابتوب أو جهاز القياس Fluke أو أي أداة أخرى، سجّله هنا. يظهر البلاغ في التقرير ويراجعه المهندس المسؤول عن الوردية الليلية.</div>
+    <form id="tif" class="grid2">
+      <label class="f">نوع الأداة<select id="ti_tool">${Object.entries(TOOLS).map(([k, v]) => `<option value="${k}">${v[0]} - ${v[1]}</option>`).join("")}</select></label>
+      <label class="f">حالة الأداة<select id="ti_cond">${Object.entries(TCOND).map(([k, v]) => `<option value="${k}">${v[0]} - ${v[1]}</option>`).join("")}</select></label>
+      <label class="f">رقم الأداة أو الرقم التسلسلي (اختياري)<input type="text" id="ti_tag" dir="auto" placeholder="مثال: LT-03 أو Fluke 376 FC"></label>
+      <label class="f" style="grid-column:1/-1">وصف المشكلة<textarea id="ti_desc" dir="auto" required placeholder="اكتب ماذا حدث، ومتى لاحظت المشكلة، وهل الأداة ما زالت قابلة للاستخدام..."></textarea></label>
+      <div><button class="btn acc">＋ إضافة البلاغ</button></div></form>` : ""}
+    ${tools.length ? tools.map((x, n) => `<div style="border-top:1px solid var(--line);padding:8px 0">
+        <div class="row"><b>#${n + 1} · ${esc(TOOLS[x.tool][0])}</b><span class="badge b-wait">${esc(TCOND[x.condition][0])}</span>${x.tool_tag ? `<span class="small"><bdi>${esc(x.tool_tag)}</bdi></span>` : ""}
+          <span class="badge ${x.status === "closed" ? "b-ok" : "b-bad"}">${x.status === "closed" ? "تم الإغلاق" : "مفتوح"}</span><div class="grow"></div>
+          ${x.status !== "closed" && canClose ? `<button class="btn sm" data-tclose="${x.id}">إغلاق / Close</button>` : ""}</div>
+        <div dir="auto" style="margin-top:4px">${esc(x.description)}</div>
+        <div class="small muted"><bdi>${fmtDT(x.created_at)}</bdi> · <bdi>${esc(x.reporter_name || "")}</bdi></div></div>`).join("")
+      : `<div class="small muted">لا توجد بلاغات أعطال أدوات في هذه القائمة. <span dir="ltr">No tool issues reported.</span></div>`}
+  </div>`;
+}
+function wireToolIssues(run, tools) {
+  const f = $("#tif");
+  if (f) f.onsubmit = async e => {
+    e.preventDefault();
+    const desc = $("#ti_desc").value.trim();
+    if (!desc) return toast("من فضلك اكتب وصفًا للمشكلة / Please describe the problem", true);
+    await q(sb.from("tool_issues").insert({ run_id: run.id, site: run.site, tool: $("#ti_tool").value, condition: $("#ti_cond").value, tool_tag: $("#ti_tag").value.trim() || null, description: desc }));
+    toast("تم تسجيل البلاغ / Report added"); route();
+  };
+  $$("[data-tclose]").forEach(b => b.onclick = async () => {
+    await q(sb.from("tool_issues").update({ status: "closed", closed_by: S.user.id, closed_at: new Date().toISOString() }).eq("id", +b.dataset.tclose));
+    toast("Closed"); route();
+  });
+}
+
+/* ---------------- engineer concurrence ---------------- */
+function concurBadge(r) {
+  if (r.kind !== "shift") return "";
+  if (r.eng_decision === "concur") return `<span class="badge b-ok">Concurred · ${esc(r.eng_name || "")}</span>`;
+  if (r.eng_decision === "not_concur") return `<span class="badge b-bad">Not concurred · ${esc(r.eng_name || "")}</span>`;
+  return r.signed_at ? `<span class="badge b-wait">Waiting engineer</span>` : "";
+}
+function concurHTML(run) {
+  if (run.kind !== "shift") return "";
+  const head = `<h2 style="margin-top:0">Night shift responsible engineer — concurrence<span class="ar">اعتماد المهندس المسؤول عن الوردية الليلية</span></h2>`;
+  if (run.eng_decision) return `<div class="card" style="margin-top:12px;border-left:5px solid ${run.eng_decision === "concur" ? "var(--ok)" : "var(--bad)"}">${head}
+      <div><b style="color:${run.eng_decision === "concur" ? "var(--ok)" : "var(--bad)"}">${run.eng_decision === "concur" ? "✓ Concurred / تمت الموافقة" : "✗ Not concurred / لم تتم الموافقة"}</b> — ${esc(run.eng_name)} · ${fmtDT(run.eng_at)}</div>
+      ${run.eng_comment ? `<div dir="auto" style="margin-top:6px">${esc(run.eng_comment)}</div>` : ""}
+      <div class="small muted" style="margin-top:6px">Confirmed with the engineer's personal PIN.</div></div>`;
+  if (!run.signed_at) return `<div class="card small muted" style="margin-top:12px">${head}The engineer can concur after the technician signs. / يعتمد المهندس بعد توقيع الفني.</div>`;
+  const engs = S.people.filter(p => p.active && p.job === "engineer");
+  if (!canEdit() && S.me.job !== "engineer") return `<div class="card small" style="margin-top:12px">${head}<span class="badge b-wait">Waiting for the engineer</span></div>`;
+  return `<div class="card" style="margin-top:12px;border-left:5px solid var(--warn)">${head}
+    <form id="cnf" class="grid2">
+      <label class="f">Engineer / المهندس<select id="cn_eng" required><option value="">Choose… / اختر…</option>${engs.map(p => `<option value="${p.id}" ${p.id === S.user.id ? "selected" : ""}>${esc(p.full_name)}</option>`).join("")}</select></label>
+      <label class="f">Decision / القرار<select id="cn_dec" required><option value="">Choose… / اختر…</option><option value="concur">Concur / أوافق على التقرير</option><option value="not_concur">Do not concur / لا أوافق</option></select></label>
+      <label class="f" style="grid-column:1/-1">Comments (required if you do not concur) / ملاحظات (مطلوبة في حالة عدم الموافقة)<textarea id="cn_com" dir="auto"></textarea></label>
+      <div><button class="btn ok">✍ Concur with my PIN / اعتماد بالرقم السري</button></div></form>
+    ${engs.length ? "" : `<div class="small" style="color:var(--bad)">No engineer accounts yet — the admin sets Job = Engineer in Admin → Users.</div>`}</div>`;
+}
+function wireConcur(run) {
+  const f = $("#cnf"); if (!f) return;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const eng = $("#cn_eng").value, dec = $("#cn_dec").value, com = $("#cn_com").value.trim();
+    if (!eng || !dec) return toast("Choose the engineer and the decision / اختر المهندس والقرار", true);
+    if (dec === "not_concur" && !com) return toast("A comment is required when you do not concur / الملاحظات مطلوبة في حالة عدم الموافقة", true);
+    const pin = await pinPrompt(`PIN of ${esc(personName(eng))}`, "The engineer enters his own personal PIN. / يدخل المهندس رقمه السري.");
+    if (!pin) return;
+    const r = await q(sb.rpc("concur_run", { p_id: run.id, p_engineer: eng, p_pin: pin, p_decision: dec, p_comment: com || null }));
+    if (!r.ok) return toast(r.error, true);
+    toast(dec === "concur" ? "Concurred ✓" : "Recorded as not concurred"); route();
+  };
 }
 
 /* ---------------- MFA ---------------- */
@@ -1042,6 +1189,10 @@ function printChange(c, log) {
 const KR = { from: addDays(dayStr(), -29), to: dayStr() };
 async function viewKpi() {
   const k = await q(sb.rpc("kpi", { p_from: KR.from, p_to: KR.to, p_site: S.site || null }));
+  let tq = sb.from("tool_issues").select("id,status,tool").gte("created_at", new Date(KR.from + "T00:00:00+02:00").toISOString()).lt("created_at", new Date(addDays(KR.to, 1) + "T00:00:00+02:00").toISOString());
+  let cq = sb.from("checklist_runs").select("id,eng_decision").eq("kind", "shift").not("signed_at", "is", null).gte("started_at", new Date(KR.from + "T00:00:00+02:00").toISOString()).lt("started_at", new Date(addDays(KR.to, 1) + "T00:00:00+02:00").toISOString());
+  if (S.site) { tq = tq.eq("site", S.site); cq = cq.eq("site", S.site); }
+  const [tl, cr] = await Promise.all([tq.then(r => r.data || []), cq.then(r => r.data || [])]);
   const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
   const tile = (v, l, cls = "") => `<div class="tile ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
   const on = k.open_now || {};
@@ -1058,6 +1209,8 @@ async function viewKpi() {
       ${tile(k.mfa_pending_witness, "MFA witness not confirmed", k.mfa_pending_witness ? "warn" : "good")}
       ${tile(pct(k.u_used, k.u_total) + "%", `Rack space used · ${k.u_used}/${k.u_total} U`)}
       ${tile(pct(k.kw_used, k.kw_cap) + "%", `Rack power planned · ${(+k.kw_used).toFixed(1)}/${k.kw_cap} kW`, pct(k.kw_used, k.kw_cap) > 85 ? "warn" : "")}
+      ${tile(pct(cr.filter(r => r.eng_decision).length, cr.length) + "%", `Signed shift checklists reviewed by engineer · ${cr.filter(r => r.eng_decision === "not_concur").length} not concurred`, cr.length && cr.every(r => r.eng_decision) ? "good" : "warn")}
+      ${tile(tl.length, `Tool issues reported · ${tl.filter(x => x.status !== "closed").length} still open · ${tl.filter(x => x.tool === "laptop").length} laptop · ${tl.filter(x => x.tool === "fluke").length} Fluke`, tl.some(x => x.status !== "closed") ? "warn" : "good")}
     </div>
     <div class="spacer"></div>
     <div class="chart"><h3>Daily activity</h3>${barsChart(k.daily)}
@@ -1142,6 +1295,7 @@ function credsModal(r, isNew) {
 }
 async function viewAdmin() {
   if (!isAdmin()) { $("#view").innerHTML = `<div class="card">Admins only.</div>`; return; }
+  const pins = {}; (await sb.rpc("admin_pin_status").then(r => r.data || [], () => [])).forEach(x => pins[x.user_id] = x);
   const [people, items, use, audit, mtx] = await Promise.all([
     q(sb.from("profiles").select("*").order("created_at")),
     q(sb.from("checklist_items").select("*").order("sort").order("id")),
@@ -1161,7 +1315,7 @@ async function viewAdmin() {
       <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="u_dc" checked> DC rep (may sign as MFA witness)</label>
       <div class="row" style="align-items:flex-end"><button class="btn pri">+ Add person</button></div></form>
       <div class="small muted" style="margin-top:6px">People sign in with their WhatsApp number and password. After adding someone you can send them their login on WhatsApp; they choose their own password the first time.</div></div>
-    <div class="tw"><table class="t"><tr><th>Name</th><th>WhatsApp</th><th>Role</th><th>Job</th><th>Change approver</th><th>DC rep</th><th>Home site</th><th>Active</th><th></th></tr>
+    <div class="tw"><table class="t"><tr><th>Name</th><th>WhatsApp</th><th>Role</th><th>Job</th><th>Change approver</th><th>DC rep</th><th>Home site</th><th>Active</th><th>PIN</th><th></th></tr>
       ${people.map(p => `<tr data-p="${p.id}"><td><input type="text" data-f="full_name" value="${esc(p.full_name)}"></td><td class="small nowrap">${esc(showPhone(p.phone) || p.email || "")}${p.must_change_pw ? ` <span class="badge" title="Has not chosen a password yet">new</span>` : ""}</td>
         <td><select data-f="role">${["admin", "operator", "viewer"].map(r => `<option ${r === p.role ? "selected" : ""}>${r}</option>`).join("")}</select></td>
         <td><select data-f="job"><option value="">—</option>${Object.entries(JOBS).map(([k, v]) => `<option value="${k}" ${k === p.job ? "selected" : ""}>${v}</option>`).join("")}</select></td>
@@ -1169,6 +1323,7 @@ async function viewAdmin() {
         <td><input type="checkbox" data-f="is_dc" ${p.is_dc ? "checked" : ""}></td>
         <td><select data-f="site"><option value="">—</option>${S.sites.map(s => `<option ${s.id === p.site ? "selected" : ""}>${esc(s.id)}</option>`).join("")}</select></td>
         <td><input type="checkbox" data-f="active" ${p.active ? "checked" : ""} ${p.id === S.user.id ? "disabled" : ""}></td>
+        <td class="nowrap">${pins[p.id] ? `<span class="badge ${pins[p.id].locked ? "b-bad" : "b-ok"}">${pins[p.id].locked ? "locked" : "set"}</span> <button class="btn sm" data-clrpin="${p.id}" title="Clear the PIN so they can set a new one">Clear</button>` : `<span class="badge b-gray">not set</span>`}</td>
         <td class="nowrap">${p.phone ? `<button class="btn sm" data-reset="${p.id}">Reset password</button>` : ""}${p.id !== S.user.id ? ` <button class="btn sm" data-del="${p.id}" title="Remove">🗑</button>` : ""}</td></tr>`).join("")}</table></div>
 
     <h2>Change approval matrix</h2>
@@ -1250,6 +1405,11 @@ async function viewAdmin() {
     const r = await q(sb.rpc("admin_reset_password", { p_id: p.id, p_password: null }));
     await route(); credsModal(r, false);
   });
+  $$("[data-clrpin]").forEach(b => b.onclick = async () => {
+    const p = people.find(x => x.id === b.dataset.clrpin);
+    if (!confirm(`Clear the PIN of ${p.full_name}? They must set a new PIN before starting or signing.`)) return;
+    await q(sb.rpc("admin_clear_pin", { p_id: p.id })); toast("PIN cleared"); route();
+  });
   $$("[data-del]").forEach(b => b.onclick = async () => {
     const p = people.find(x => x.id === b.dataset.del);
     if (!confirm(`Remove ${p.full_name} (${showPhone(p.phone)})?\nIf they have checklists or MFA entries, the account is switched off instead so the logs keep their name.`)) return;
@@ -1304,7 +1464,7 @@ async function viewAdmin() {
   };
   const backup = async withPhotos => {
     toast("Preparing backup…");
-    const tables = ["sites", "profiles", "settings", "checklist_items", "checklist_runs", "checklist_results", "racks", "rack_devices", "issues", "mfa_components", "mfa_log", "audit_log"];
+    const tables = ["sites", "profiles", "settings", "checklist_items", "checklist_runs", "checklist_results", "tool_issues", "racks", "rack_devices", "issues", "mfa_components", "mfa_log", "audit_log"];
     if (withPhotos) tables.push("photos");
     const out = { exported_at: new Date().toISOString(), by: S.me.full_name };
     for (const t of tables) {
