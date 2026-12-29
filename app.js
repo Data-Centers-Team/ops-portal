@@ -356,7 +356,7 @@ async function viewCheck() {
   const month = dayStr().slice(0, 7);
   const round = runs.find(r => r.kind === "engineer_round" && (r.round_month || "").slice(0, 7) === month);
   const job = S.me.job || "";
-  const canShift = canEdit() && (job === "technician" || isAdmin());
+  const canShift = canEdit() && (job === "technician" || job === "engineer" || isAdmin());
   const canRound = canEdit() && (job === "engineer" || isAdmin()) && !round;
   $("#view").innerHTML = `<h1>Checklists — ${esc(siteName(S.site))}</h1>
     <div class="tiles" style="margin-bottom:12px">
@@ -582,12 +582,12 @@ function concurHTML(run) {
       ${run.eng_comment ? `<div dir="auto" style="margin-top:6px">${esc(run.eng_comment)}</div>` : ""}
       <div class="small muted" style="margin-top:6px">Confirmed with ${S.people.some(p => p.id === run.eng_id && p.job !== "engineer") ? "the manager's personal PIN, on behalf of the engineer" : "the engineer's personal PIN"}.</div></div>`;
   if (!run.signed_at) return `<div class="card small muted" style="margin-top:12px">${head}The engineer can concur after the technician signs. / يعتمد المهندس بعد توقيع الفني.</div>`;
-  const engs = S.people.filter(p => p.active && (p.job === "engineer" || p.role === "admin"))
+  const engs = S.people.filter(p => p.active && (p.job === "engineer" || p.role === "admin") && p.id !== run.created_by)
     .sort((a, b) => (a.job === "engineer" ? 0 : 1) - (b.job === "engineer" ? 0 : 1) || a.full_name.localeCompare(b.full_name));
   if (!canEdit() && S.me.job !== "engineer" && !isAdmin()) return `<div class="card small" style="margin-top:12px">${head}<span class="badge b-wait">Waiting for the engineer</span></div>`;
   return `<div class="card" style="margin-top:12px;border-left:5px solid var(--warn)">${head}
     <form id="cnf" class="grid2">
-      <label class="f">Engineer / المهندس<select id="cn_eng" required><option value="">Choose… / اختر…</option>${engs.map(p => `<option value="${p.id}" ${p.id === S.user.id ? "selected" : ""}>${esc(p.full_name)}${p.job === "engineer" ? "" : " (manager — on behalf of the engineer)"}</option>`).join("")}</select></label>
+      <label class="f">Engineer / المهندس<select id="cn_eng" required><option value="">Choose… / اختر…</option>${engs.map(p => `<option value="${p.id}" ${p.id === S.user.id && p.id !== run.created_by ? "selected" : ""}>${esc(p.full_name)}${p.job === "engineer" ? "" : " (manager — on behalf of the engineer)"}</option>`).join("")}</select></label>
       <label class="f">Decision / القرار<select id="cn_dec" required><option value="">Choose… / اختر…</option><option value="concur">Concur / أوافق على التقرير</option><option value="not_concur">Do not concur / لا أوافق</option></select></label>
       <label class="f" style="grid-column:1/-1">Comments (required if you do not concur) / ملاحظات (مطلوبة في حالة عدم الموافقة)<textarea id="cn_com" dir="auto"></textarea></label>
       <div><button class="btn ok">✍ Concur with my PIN / اعتماد بالرقم السري</button></div></form>
