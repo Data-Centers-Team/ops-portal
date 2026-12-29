@@ -306,12 +306,24 @@ async function viewHome() {
   const t = dayStr();
   const from = new Date(t + "T00:00:00+02:00").toISOString();
   let qi = sb.from("issues").select("id,severity,title,site,opened_at,status").neq("status", "closed").order("opened_at", { ascending: false });
-  let qr = sb.from("checklist_runs").select("id,site,kind,shift,tech_name,signed_at,started_at,eng_decision,eng_name").gte("started_at", from).order("started_at", { ascending: false });
+  let qr = sb.from("checklist_runs").select("id,site,kind,shift,tech_name,signed_at,started_at,eng_decision,eng_name,created_by").gte("started_at", from).order("started_at", { ascending: false });
   let qm = sb.from("mfa_log").select("id,site,time_in,custodian,purpose,component_id").is("time_out", null);
   let qk = sb.from("rack_usage").select("u_total,used_u,kw_cap,kw_used").eq("active", true);
+  const mStart = new Date(t.slice(0, 8) + "01T00:00:00+02:00").toISOString();
+  let qw = sb.from("checklist_runs").select("id,created_by,signed_at").eq("kind", "shift").not("signed_at", "is", null).is("eng_decision", null);
+  let qt = sb.from("tool_issues").select("id,tool,tool_tag,condition,reporter_name,created_at,run_id,site").neq("status", "closed").order("created_at", { ascending: false });
+  let qe = sb.from("checklist_runs").select("id,tech_name,signed_at,started_at").eq("kind", "engineer_round").gte("started_at", mStart);
   let qc = sb.from("changes").select("id,status,steps,step,requested_by,planned_start").in("status", ["pending", "approved", "in_progress", "completed"]);
-  if (S.site) { qi = qi.eq("site", S.site); qr = qr.eq("site", S.site); qm = qm.eq("site", S.site); qk = qk.eq("site", S.site); qc = qc.eq("site", S.site); }
+  if (S.site) { qi = qi.eq("site", S.site); qr = qr.eq("site", S.site); qm = qm.eq("site", S.site); qk = qk.eq("site", S.site); qc = qc.eq("site", S.site); qw = qw.eq("site", S.site); qt = qt.eq("site", S.site); qe = qe.eq("site", S.site); }
   const notes = await sb.from("notifications").select("*").is("read_at", null).order("id", { ascending: false }).limit(20).then(r => r.data || []);
+  const [waitC, tIss, eRound] = await Promise.all([qw.then(r => r.data || []), qt.then(r => r.data || []), qe.then(r => r.data || [])]);
+  const isEng = isAdmin() || S.me.job === "engineer";
+  const waitMine = waitC.filter(r => r.created_by !== S.user.id);
+  const waitOld = waitMine.filter(r => Date.now() - new Date(r.signed_at) > 12 * 3600000).length;
+  const er = eRound.find(r => r.signed_at) || eRound[0];
+  const erCls = er && er.signed_at ? "good" : +t.slice(8, 10) > 25 ? "bad" : "warn";
+  const mName = new Date().toLocaleDateString("en-GB", { timeZone: TZ, month: "short" });
+  const jobOf = id => (S.people.find(p => p.id === id) || {}).job;
   const [iss, runs, open, racks, chg, mine] = await Promise.all([q(qi), q(qr), q(qm), q(qk), q(qc),
     q(sb.from("mfa_log").select("id,site,time_in,custodian,purpose,created_by").eq("witness_id", S.user.id).is("witness_confirmed_at", null))]);
   const cnt = s => iss.filter(i => i.severity === s).length;
@@ -330,14 +342,19 @@ async function viewHome() {
       <div class="tile click" data-go="racks"><div class="v">${uT ? Math.round(uU / uT * 100) : 0}%</div><div class="l">Rack space used (${uU}/${uT} U)</div></div>
       <div class="tile click ${chg.filter(canApprove).length ? "bad" : ""}" data-go="changes"><div class="v">${chg.filter(c => c.status === "pending").length}</div><div class="l">Changes waiting approval${chg.filter(canApprove).length ? ` · <b>${chg.filter(canApprove).length} need you</b>` : ""} · ${chg.filter(c => c.status === "in_progress").length} in progress · ${chg.filter(c => c.status === "approved" && c.planned_start && dayStr(new Date(c.planned_start)) === t).length} planned today</div></div>
       <div class="tile click ${kC && kU / kC > 0.85 ? "warn" : ""}" data-go="racks"><div class="v">${kC ? Math.round(kU / kC * 100) : 0}%</div><div class="l">Rack power planned (${kU.toFixed(1)}/${kC} kW)</div></div>
+      ${isEng ? `<div class="tile click ${waitOld ? "bad" : waitMine.length ? "warn" : "good"}" data-go="check"><div class="v">${waitMine.length}</div><div class="l">Waiting your concurrence${waitOld ? ` · ${waitOld} over 12 h` : ""}</div></div>` : ""}
+      <div class="tile click ${tIss.length ? "warn" : "good"}" data-go="check"><div class="v">${tIss.length}</div><div class="l">Tool issues open · ${tIss.filter(x => x.tool === "laptop").length} laptop · ${tIss.filter(x => x.tool === "fluke").length} Fluke</div></div>
+      <div class="tile click ${erCls}" data-go="check"><div class="v">${er ? (er.signed_at ? "Done" : "Started") : "Due"}</div><div class="l">Engineer round · ${esc(mName)}${er ? ` · by ${esc(er.tech_name)}${er.signed_at ? " · " + esc(fmtD(er.signed_at)) : ""}` : ""}</div></div>
     </div>
     <h2>Latest open issues</h2>
     ${iss.length ? `<div class="tw"><table class="t"><tr><th>Severity</th><th>Issue</th><th>Site</th><th>Age</th></tr>
       ${iss.slice(0, 8).map(i => `<tr class="click" data-issue="${i.id}"><td>${sevBadge(i.severity)}</td><td>${esc(i.title)}</td><td>${esc(i.site)}</td><td class="nowrap">${age(i.opened_at)}</td></tr>`).join("")}</table></div>`
       : `<div class="card muted">No open issues 👍</div>`}
+    ${tIss.length ? `<h2>Tool issues open</h2><div class="tw"><table class="t"><tr><th>Tool</th><th>Tag</th><th>Condition</th><th>Reported by</th><th>Site</th><th>Age</th></tr>
+      ${tIss.slice(0, 8).map(x => `<tr class="click" data-run="${x.run_id}"><td>${esc((TOOLS[x.tool] || ["", x.tool])[1])}</td><td>${esc(x.tool_tag || "")}</td><td>${esc((TCOND[x.condition] || ["", x.condition])[1])}</td><td>${esc(x.reporter_name || "")}</td><td>${esc(x.site)}</td><td class="nowrap">${age(x.created_at)}</td></tr>`).join("")}</table></div>` : ""}
     <h2>Today's checklists</h2>
-    ${runs.length ? `<div class="tw"><table class="t"><tr><th>Site</th><th>Shift</th><th>Technician</th><th>Started</th><th>Status</th><th>Engineer</th></tr>
-      ${runs.map(r => `<tr class="click" data-run="${r.id}"><td>${esc(r.site)}</td><td>${esc(r.shift)}</td><td>${esc(r.tech_name)}</td><td>${fmtT(r.started_at)}</td><td>${r.signed_at ? `<span class="badge b-ok">Signed ${fmtT(r.signed_at)}</span>` : `<span class="badge b-wait">In progress</span>`}</td><td>${concurBadge(r)}</td></tr>`).join("")}</table></div>`
+    ${runs.length ? `<div class="tw"><table class="t"><tr><th>Site</th><th>Shift</th><th>On duty</th><th>Started</th><th>Status</th><th>Engineer</th></tr>
+      ${runs.map(r => `<tr class="click" data-run="${r.id}"><td>${esc(r.site)}</td><td>${r.kind === "engineer_round" ? "Monthly round" : esc(r.shift)}</td><td>${esc(r.tech_name)} ${jobOf(r.created_by) === "engineer" ? `<span class="badge b-low">Engineer</span>` : jobOf(r.created_by) === "technician" ? `<span class="badge b-gray">Technician</span>` : jobOf(r.created_by) ? `<span class="badge b-gray">Manager</span>` : ""}</td><td>${fmtT(r.started_at)}</td><td>${r.signed_at ? `<span class="badge b-ok">Signed ${fmtT(r.signed_at)}</span>` : `<span class="badge b-wait">In progress</span>`}</td><td>${concurBadge(r)}</td></tr>`).join("")}</table></div>`
       : `<div class="card muted">No checklist started today.${canEdit() ? ` <a href="#check">Start one</a>` : ""}</div>`}`;
   $$("[data-go]").forEach(b => b.onclick = () => location.hash = b.dataset.go);
   const nr = $("#nread"); if (nr) nr.onclick = async () => { await q(sb.from("notifications").update({ read_at: new Date().toISOString() }).is("read_at", null)); route(); };
