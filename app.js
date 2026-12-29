@@ -1036,7 +1036,7 @@ function approverContacts(c) {
     .sort((a, b) => CM_RANK[a.cm_role] - CM_RANK[b.cm_role]);
 }
 function waApprove(c, p) {
-  const url = location.origin + location.pathname + "#changes/" + c.id;
+  const url = PORTAL_URL + "#changes/" + c.id;
   const msg = `${BRAND()} — change ${chgNo(c.id)} needs your approval (${roleName(nextStep(c))})\n\n${c.title}\nSite: ${c.site} · ${c.ctype} · risk ${c.risk}\nWindow: ${fmtDT(c.planned_start)} → ${fmtDT(c.planned_end)}\nRequested by: ${c.requester_name}\n\n${url}`;
   return `https://wa.me/${p.phone}?text=${encodeURIComponent(msg)}`;
 }
@@ -1286,16 +1286,17 @@ function hbars(obj) {
   return `<div class="hbars">${e.map(([k, v]) => `<div class="r"><span>${esc(k)}</span><span><b style="width:${v / max * 100}%"></b></span><span class="right">${v}</span></div>`).join("")}</div>`;
 }
 
+const PORTAL_URL = "https://dc-ops-portal.cibdcs.workers.dev/";
 /* ---------------- ADMIN ---------------- */
 async function refreshPeople() { S.people = await q(sb.from("profiles").select("id,full_name,role,is_dc,active,site,phone,cm_role,job").order("full_name")); }
 function loginMsg(r) {
-  const url = location.origin + location.pathname;
+  const url = PORTAL_URL;
   return `${BRAND()} portal\n${url}\n\nSign in with:\nWhatsApp number: ${showPhone(r.phone)}\nTemporary password: ${r.password}\n\n`
     + `1) Choose your own password after signing in.\n2) Press "PIN" at the top and set your personal 6-digit PIN. Keep it secret: it is your signature on checklists.\n\n`
     + `بوابة مراكز البيانات\nادخل برقم الواتساب وكلمة المرور المؤقتة أعلاه، ثم اختر كلمة مرورك، ثم اضغط «PIN» أعلى الصفحة وأنشئ رقمك السري المكوّن من 6 أرقام. لا تشاركه مع أحد، فهو توقيعك على القوائم.`;
 }
 function credsModal(r, isNew) {
-  const url = location.origin + location.pathname;
+  const url = PORTAL_URL;
   const msg = loginMsg(r);
   const m = modal(`<h2>${isNew ? "Account created" : "New password"} — ${esc(r.name || "")}</h2>
     <div class="card" style="font-size:16px">Number: <b>${esc(showPhone(r.phone))}</b><br>Temporary password: <b style="font-family:monospace;letter-spacing:1px">${esc(r.password)}</b></div>
