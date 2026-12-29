@@ -678,12 +678,20 @@ async function viewMfa() {
   const C = {}; comps.forEach(c => C[c.id] = c);
   const live = comps.filter(c => c.active && (!c.site || c.site === S.site));
   const witnesses = S.people.filter(p => p.active && p.is_dc);
+  const approvers = S.people.filter(p => p.active && p.role === "admin");
   const compName = id => C[id] ? `${C[id].system} — ${C[id].component}` : "#" + id;
   const hrs = S.settings.mfa_open_hours || 4;
   $("#view").innerHTML = `<h1>MFA key operation log — ${esc(siteName(S.site))}</h1>
     ${mine.length ? `<div class="card" style="border-color:var(--warn)"><h3 style="margin-top:0">⏳ Waiting for your confirmation as witness</h3>
       ${mine.map(m => `<div class="row" style="margin:6px 0"><span class="grow">${fmtDT(m.time_in)} · ${esc(compName(m.component_id))} · ${esc(m.purpose)} · custodian ${esc(m.custodian)} · logged by ${esc(personName(m.created_by))}</span>
         <button class="btn sm ok" data-confirm="${m.id}">I witnessed this ✓</button></div>`).join("")}</div><div class="spacer"></div>` : ""}
+    <div class="card small" style="background:#f7f9fc"><b>Key handling steps</b> <span class="ar" style="display:inline">خطوات التعامل مع المفاتيح</span>
+      <ol style="margin:6px 0 0 18px;padding:0">
+        <li>The key custodian asks to enter the DC and open the HSM rack.<span class="ar">يطلب حامل المفتاح دخول مركز البيانات وفتح راك الـ HSM.</span></li>
+        <li>The DC manager or a team head approves.<span class="ar">يوافق مدير مركز البيانات أو رئيس الفريق.</span></li>
+        <li>The DC opens the safe's 1st lock and gives the rack's half PIN.<span class="ar">يفتح فريق مركز البيانات القفل الأول للخزنة ويعطي نصف الرقم السري للراك.</span></li>
+        <li>Take the custodian's photo; the custodian signs here, with the DC witness.<span class="ar">تُلتقط صورة الحامل ويوقّع هنا بحضور شاهد من مركز البيانات.</span></li>
+        <li>After the work, log the exit.<span class="ar">بعد الانتهاء سجّل وقت الخروج.</span></li></ol></div><div class="spacer"></div>
     ${canEdit() ? `<div class="card"><h3 style="margin-top:0">New entry (entrance)</h3><form id="mf">
       <div class="grid2">
         <label class="f">Key component<select id="mc" required><option value="">Choose…</option>
@@ -693,9 +701,16 @@ async function viewMfa() {
           ${["Key loading", "Key change", "Key verification", "Safe check", "Audit"].map(x => `<option>${x}</option>`).join("")}</datalist></label>
         <label class="f">Witness (Data Center representative, not the custodian)<select id="mw" required><option value="">Choose…</option>
           ${witnesses.map(p => `<option value="${p.id}" ${p.id === S.user.id ? "selected" : ""}>${esc(p.full_name)}</option>`).join("")}</select></label>
+        <label class="f">Approved by (DC manager or team head) / الموافقة<select id="mapp" required><option value="">Choose…</option>
+          ${approvers.map(p => `<option value="${p.id}">${esc(p.full_name)}</option>`).join("")}</select></label>
       </div>
-      <div class="row"><span class="small muted">Optional photo ✱</span>${camButton('id="mph"')}<span id="mphv"></span>
-        <div class="grow"></div><button class="btn acc">Log entrance</button></div>
+      <div class="row" style="align-items:flex-start;gap:16px">
+        <div><div class="small" style="font-weight:600">Custodian photo ✱ (required) / صورة الحامل</div><div class="row">${camButton('id="mph"')}<span id="mphv"></span></div></div>
+        <div class="grow"><div class="small" style="font-weight:600">Custodian signature (required) / توقيع الحامل</div>
+          <canvas id="msig" width="520" height="140" style="border:1px dashed #9aa4b2;border-radius:8px;background:#fff;touch-action:none;max-width:100%"></canvas>
+          <div><button type="button" class="btn sm" id="msigc">Clear / مسح</button></div></div>
+      </div>
+      <div class="row"><div class="grow"></div><button class="btn acc">Log entrance</button></div>
       <div class="small muted" style="margin-top:6px">If the witness is someone else, they confirm from their own login — until then the entry shows ⏳.</div>
     </form></div>` : ""}
     <h2>Open sessions (no exit time yet)</h2>
@@ -717,15 +732,29 @@ async function viewMfa() {
       $("#mcl").innerHTML = c ? [c.custodian, c.alternate].filter(x => x && x !== "—").map(x => `<option>${esc(x)}</option>`).join("") : "";
       if (c && c.custodian && c.custodian !== "—") $("#mcu").value = c.custodian;
     };
-    let photoId = null;
+    let photoId = null, sigDirty = false;
+    const cv = $("#msig"), g = cv.getContext("2d"); g.lineWidth = 2.4; g.lineCap = "round"; g.strokeStyle = "#0b2350";
+    let drawing = false;
+    const pt = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+    cv.onpointerdown = e => { drawing = true; cv.setPointerCapture(e.pointerId); const [x, y] = pt(e); g.beginPath(); g.moveTo(x, y); };
+    cv.onpointermove = e => { if (!drawing) return; const [x, y] = pt(e); g.lineTo(x, y); g.stroke(); sigDirty = true; };
+    cv.onpointerup = cv.onpointercancel = () => { drawing = false; };
+    $("#msigc").onclick = () => { g.clearRect(0, 0, cv.width, cv.height); sigDirty = false; };
     $("#mph").onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
-      const p = await savePhoto(f, "mfa", `${S.site} · MFA`); photoId = p.id;
+      e.target.value = "";
+      if (!(await isFreshCameraShot(f))) return toast("Only photos taken now with the camera are allowed. / يُسمح فقط بالصور الملتقطة الآن بالكاميرا.", true);
+      const p = await savePhoto(f, "mfa", `${S.site} · MFA custodian`, { max: PHOTO_MAX_EDGE, qual: PHOTO_QUALITY }); photoId = p.id;
       $("#mphv").innerHTML = `<img class="thumb" src="${p.data}" alt="">`; $("#mphv img").onclick = () => showImg(p.data);
     };
     $("#mf").onsubmit = async e => {
       e.preventDefault();
-      await q(sb.from("mfa_log").insert({ site: S.site, component_id: +$("#mc").value, custodian: $("#mcu").value.trim(), purpose: $("#mp").value.trim(), witness_id: $("#mw").value, photo_id: photoId, created_by: S.user.id }));
+      if (!photoId) return toast("Take the custodian's photo first. / التقط صورة الحامل أولًا.", true);
+      if (!sigDirty) return toast("The custodian must sign in the box. / يجب أن يوقّع الحامل في المربع.", true);
+      const sig = await q(sb.from("photos").insert({ kind: "mfa", data: cv.toDataURL("image/png") }).select("id").single());
+      const ap = approvers.find(p => p.id === $("#mapp").value);
+      await q(sb.from("mfa_log").insert({ site: S.site, component_id: +$("#mc").value, custodian: $("#mcu").value.trim(), purpose: $("#mp").value.trim(), witness_id: $("#mw").value, photo_id: photoId,
+        custodian_sig_id: sig.id, approved_by: ap ? ap.id : null, approver_name: ap ? ap.full_name : null, created_by: S.user.id }));
       toast("Entrance logged"); route();
     };
   }
@@ -745,10 +774,11 @@ async function viewMfa() {
     rows = await q(sb.from("mfa_log").select("*").eq("site", S.site)
       .gte("time_in", new Date(f + "T00:00:00+02:00").toISOString()).lt("time_in", new Date(addDays(t, 1) + "T00:00:00+02:00").toISOString())
       .order("time_in", { ascending: false }));
-    await loadPhotos(rows.map(r => r.photo_id));
-    $("#mlog").innerHTML = rows.length ? `<div class="tw"><table class="t"><tr><th>In</th><th>Out</th><th>Component</th><th>Purpose</th><th>Custodian</th><th>Witness</th><th>Logged by</th><th></th></tr>
+    await loadPhotos(rows.flatMap(r => [r.photo_id, r.custodian_sig_id]));
+    $("#mlog").innerHTML = rows.length ? `<div class="tw"><table class="t"><tr><th>In</th><th>Out</th><th>Component</th><th>Purpose</th><th>Custodian</th><th>Signature</th><th>Approved by</th><th>Witness</th><th>Logged by</th><th></th></tr>
       ${rows.map(m => `<tr><td class="nowrap">${fmtDT(m.time_in)}</td><td class="nowrap">${m.time_out ? fmtDT(m.time_out) : `<span class="badge b-wait">open</span>`}</td>
         <td>${esc(compName(m.component_id))}</td><td>${esc(m.purpose)}</td><td>${esc(m.custodian)}</td>
+        <td>${m.custodian_sig_id && photoCache[m.custodian_sig_id] ? `<img src="${photoCache[m.custodian_sig_id]}" alt="signature" style="height:30px;background:#fff">` : ""}</td><td>${esc(m.approver_name || "")}</td>
         <td>${esc(m.witness_name)} ${m.witness_confirmed_at ? `<span class="badge b-ok">✔ ${fmtT(m.witness_confirmed_at)}</span>` : `<span class="badge b-wait">⏳</span>`}</td>
         <td>${esc(personName(m.created_by))}</td><td>${m.photo_id && photoCache[m.photo_id] ? `<a href="#" data-ph="${m.photo_id}" title="Photo">✱</a>` : ""}</td></tr>`).join("")}</table></div>`
       : `<div class="card muted">No entries in this period.</div>`;
@@ -758,14 +788,15 @@ async function viewMfa() {
   await loadLog();
   $("#mcsv").onclick = () => csvDownload(`MFA-log-${S.site}.csv`, rows.map(m => ({
     time_in: fmtDT(m.time_in), time_out: fmtDT(m.time_out), component: compName(m.component_id), purpose: m.purpose,
-    custodian: m.custodian, witness: m.witness_name, witness_confirmed: fmtDT(m.witness_confirmed_at), logged_by: personName(m.created_by)
+    custodian: m.custodian, approved_by: m.approver_name || "", witness: m.witness_name, witness_confirmed: fmtDT(m.witness_confirmed_at), logged_by: personName(m.created_by)
   })));
   $("#mprt").onclick = () => printHTML(`<h1>${esc(BRAND())} — Key Operation Log & Safe Register (MFA)</h1>
     <div class="meta">Site: <b>${esc(siteName(S.site))}</b> · Period ${esc($("#lf1").value)} to ${esc($("#lf2").value)}</div>
-    <table><tr><th>Entrance</th><th>Exit</th><th>Key component</th><th>Purpose</th><th>Custodian</th><th>Witness (DC)</th><th>Witness confirmed</th></tr>
+    <table><tr><th>Entrance</th><th>Exit</th><th>Key component</th><th>Purpose</th><th>Custodian</th><th>Custodian signature</th><th>Approved by</th><th>Witness (DC)</th><th>Witness confirmed</th></tr>
     ${rows.length ? rows.map(m => `<tr><td>${fmtDT(m.time_in)}</td><td>${fmtDT(m.time_out)}</td><td>${esc(compName(m.component_id))}</td><td>${esc(m.purpose)}</td>
-      <td>${esc(m.custodian)}</td><td>${esc(m.witness_name)}</td><td>${fmtDT(m.witness_confirmed_at) || "PENDING"}</td></tr>`).join("")
-      : `<tr><td colspan="7" style="height:28px"></td></tr>`.repeat(8)}</table>
+      <td>${esc(m.custodian)}</td><td>${m.custodian_sig_id && photoCache[m.custodian_sig_id] ? `<img src="${photoCache[m.custodian_sig_id]}" style="height:34px">` : ""}</td><td>${esc(m.approver_name || "")}</td>
+      <td>${esc(m.witness_name)}</td><td>${fmtDT(m.witness_confirmed_at) || "PENDING"}</td></tr>`).join("")
+      : `<tr><td colspan="9" style="height:28px"></td></tr>`.repeat(8)}</table>
     <p style="margin-top:14px">Printed ${fmtDT(new Date())} by ${esc(S.me.full_name)}</p>`);
 
   // register
