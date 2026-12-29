@@ -156,7 +156,11 @@ function pinView(hasPin) {
     S.hasPin = true; closeModal(); toast("PIN saved / تم حفظ الرقم السري");
   };
 }
-const needsPin = () => S.me && ["technician", "engineer"].includes(S.me.job || "");
+async function adminPin(what) {
+  if (!S.hasPin) { pinView(false); toast("Set your own PIN first — adding and removing people needs the admin's PIN.", true); return null; }
+  return pinPrompt("Admin PIN", `${what} needs your personal PIN. / ${"هذه العملية تحتاج رقمك السري."}`);
+}
+const needsPin = () => S.me && (["technician", "engineer"].includes(S.me.job || "") || S.me.role === "admin");
 
 /* ---------------- idle sign-out ---------------- */
 let idleT = 0;
@@ -576,13 +580,14 @@ function concurHTML(run) {
   if (run.eng_decision) return `<div class="card" style="margin-top:12px;border-left:5px solid ${run.eng_decision === "concur" ? "var(--ok)" : "var(--bad)"}">${head}
       <div><b style="color:${run.eng_decision === "concur" ? "var(--ok)" : "var(--bad)"}">${run.eng_decision === "concur" ? "✓ Concurred / تمت الموافقة" : "✗ Not concurred / لم تتم الموافقة"}</b> — ${esc(run.eng_name)} · ${fmtDT(run.eng_at)}</div>
       ${run.eng_comment ? `<div dir="auto" style="margin-top:6px">${esc(run.eng_comment)}</div>` : ""}
-      <div class="small muted" style="margin-top:6px">Confirmed with the engineer's personal PIN.</div></div>`;
+      <div class="small muted" style="margin-top:6px">Confirmed with ${S.people.some(p => p.id === run.eng_id && p.job !== "engineer") ? "the manager's personal PIN, on behalf of the engineer" : "the engineer's personal PIN"}.</div></div>`;
   if (!run.signed_at) return `<div class="card small muted" style="margin-top:12px">${head}The engineer can concur after the technician signs. / يعتمد المهندس بعد توقيع الفني.</div>`;
-  const engs = S.people.filter(p => p.active && p.job === "engineer");
-  if (!canEdit() && S.me.job !== "engineer") return `<div class="card small" style="margin-top:12px">${head}<span class="badge b-wait">Waiting for the engineer</span></div>`;
+  const engs = S.people.filter(p => p.active && (p.job === "engineer" || p.role === "admin"))
+    .sort((a, b) => (a.job === "engineer" ? 0 : 1) - (b.job === "engineer" ? 0 : 1) || a.full_name.localeCompare(b.full_name));
+  if (!canEdit() && S.me.job !== "engineer" && !isAdmin()) return `<div class="card small" style="margin-top:12px">${head}<span class="badge b-wait">Waiting for the engineer</span></div>`;
   return `<div class="card" style="margin-top:12px;border-left:5px solid var(--warn)">${head}
     <form id="cnf" class="grid2">
-      <label class="f">Engineer / المهندس<select id="cn_eng" required><option value="">Choose… / اختر…</option>${engs.map(p => `<option value="${p.id}" ${p.id === S.user.id ? "selected" : ""}>${esc(p.full_name)}</option>`).join("")}</select></label>
+      <label class="f">Engineer / المهندس<select id="cn_eng" required><option value="">Choose… / اختر…</option>${engs.map(p => `<option value="${p.id}" ${p.id === S.user.id ? "selected" : ""}>${esc(p.full_name)}${p.job === "engineer" ? "" : " (manager — on behalf of the engineer)"}</option>`).join("")}</select></label>
       <label class="f">Decision / القرار<select id="cn_dec" required><option value="">Choose… / اختر…</option><option value="concur">Concur / أوافق على التقرير</option><option value="not_concur">Do not concur / لا أوافق</option></select></label>
       <label class="f" style="grid-column:1/-1">Comments (required if you do not concur) / ملاحظات (مطلوبة في حالة عدم الموافقة)<textarea id="cn_com" dir="auto"></textarea></label>
       <div><button class="btn ok">✍ Concur with my PIN / اعتماد بالرقم السري</button></div></form>
@@ -1283,9 +1288,15 @@ function hbars(obj) {
 
 /* ---------------- ADMIN ---------------- */
 async function refreshPeople() { S.people = await q(sb.from("profiles").select("id,full_name,role,is_dc,active,site,phone,cm_role,job").order("full_name")); }
+function loginMsg(r) {
+  const url = location.origin + location.pathname;
+  return `${BRAND()} portal\n${url}\n\nSign in with:\nWhatsApp number: ${showPhone(r.phone)}\nTemporary password: ${r.password}\n\n`
+    + `1) Choose your own password after signing in.\n2) Press "PIN" at the top and set your personal 6-digit PIN. Keep it secret: it is your signature on checklists.\n\n`
+    + `بوابة مراكز البيانات\nادخل برقم الواتساب وكلمة المرور المؤقتة أعلاه، ثم اختر كلمة مرورك، ثم اضغط «PIN» أعلى الصفحة وأنشئ رقمك السري المكوّن من 6 أرقام. لا تشاركه مع أحد، فهو توقيعك على القوائم.`;
+}
 function credsModal(r, isNew) {
   const url = location.origin + location.pathname;
-  const msg = `${BRAND()} portal\n${url}\n\nSign in with:\nWhatsApp number: ${showPhone(r.phone)}\nTemporary password: ${r.password}\n\nYou will choose your own password after signing in.`;
+  const msg = loginMsg(r);
   const m = modal(`<h2>${isNew ? "Account created" : "New password"} — ${esc(r.name || "")}</h2>
     <div class="card" style="font-size:16px">Number: <b>${esc(showPhone(r.phone))}</b><br>Temporary password: <b style="font-family:monospace;letter-spacing:1px">${esc(r.password)}</b></div>
     <div class="small muted" style="margin:8px 0">This password is shown only now. They must change it at first sign-in.</div>
@@ -1310,11 +1321,18 @@ async function viewAdmin() {
       <label class="f">Full name<input type="text" id="u_name" required maxlength="80"></label>
       <label class="f">WhatsApp number<input type="tel" id="u_phone" placeholder="01012345678 or 254712345678" inputmode="tel" required></label>
       <label class="f">Role<select id="u_role"><option value="operator">operator — fills checklists, MFA, racks, issues</option><option value="viewer">viewer — read only</option><option value="admin">admin — everything incl. users</option></select></label>
+      <label class="f">Job<select id="u_job"><option value="">—</option>${Object.entries(JOBS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
       <label class="f">Home site<select id="u_site"><option value="">—</option>${S.sites.map(s => `<option>${esc(s.id)}</option>`).join("")}</select></label>
       <label class="f">First password <span class="muted">(leave empty for a random one)</span><input type="text" id="u_pw" minlength="8" autocomplete="off"></label>
       <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="u_dc" checked> DC rep (may sign as MFA witness)</label>
       <div class="row" style="align-items:flex-end"><button class="btn pri">+ Add person</button></div></form>
       <div class="small muted" style="margin-top:6px">People sign in with their WhatsApp number and password. After adding someone you can send them their login on WhatsApp; they choose their own password the first time.</div></div>
+    <details class="card" style="margin-bottom:8px"><summary><b>+ Add several people at once</b> <span class="small muted">— paste the team, then send each one their login on WhatsApp</span></summary>
+      <form id="bulku" style="margin-top:8px">
+        <div class="small muted">One person per line: <b>Name, WhatsApp number, job</b>. Job is <b>technician</b>, <b>engineer</b> or <b>manager</b> (manager = admin, can reset PINs and concur instead of an engineer). Home site: the site selected at the top.</div>
+        <textarea id="bu_txt" rows="8" style="width:100%;font-family:monospace;margin-top:6px" placeholder="Ahmed Mahrous, 01012345678, technician&#10;Mohamed Desoky, 01112345678, engineer&#10;Mohamed El-Khodary, 01212345678, manager"></textarea>
+        <button class="btn pri" style="margin-top:6px">Create accounts</button></form>
+      <div id="bu_out"></div></details>
     <div class="tw"><table class="t"><tr><th>Name</th><th>WhatsApp</th><th>Role</th><th>Job</th><th>Change approver</th><th>DC rep</th><th>Home site</th><th>Active</th><th>PIN</th><th></th></tr>
       ${people.map(p => `<tr data-p="${p.id}"><td><input type="text" data-f="full_name" value="${esc(p.full_name)}"></td><td class="small nowrap">${esc(showPhone(p.phone) || p.email || "")}${p.must_change_pw ? ` <span class="badge" title="Has not chosen a password yet">new</span>` : ""}</td>
         <td><select data-f="role">${["admin", "operator", "viewer"].map(r => `<option ${r === p.role ? "selected" : ""}>${r}</option>`).join("")}</select></td>
@@ -1392,12 +1410,46 @@ async function viewAdmin() {
     if (!ph) return toast("Enter a valid WhatsApp number, e.g. 01012345678 (with the country code outside Egypt).", true);
     const pw = $("#u_pw").value.trim();
     if (pw && pw.length < 8) return toast("The password must be at least 8 characters.", true);
+    const pin = await adminPin(`Adding ${$("#u_name").value.trim()}`); if (!pin) return;
     const b = $("#addu button"); b.disabled = true;
     try {
-      const r = await q(sb.rpc("admin_create_user", { p_phone: ph, p_name: $("#u_name").value.trim(), p_role: $("#u_role").value,
-        p_is_dc: $("#u_dc").checked, p_site: $("#u_site").value || null, p_password: pw || null }));
+      const r = await q(sb.rpc("admin_create_user_pin", { p_phone: ph, p_name: $("#u_name").value.trim(), p_role: $("#u_role").value,
+        p_is_dc: $("#u_dc").checked, p_site: $("#u_site").value || null, p_password: pw || null, p_job: $("#u_job").value || null, p_pin: pin }));
+      if (!r.ok) return toast(r.error, true);
       await refreshPeople(); await route(); credsModal(r, true);
     } finally { b.disabled = false; }
+  };
+  $("#bulku").onsubmit = async e => {
+    e.preventDefault();
+    const lines = $("#bu_txt").value.split(/\n/).map(s => s.trim()).filter(Boolean);
+    const rows = [], bad = [];
+    lines.forEach(l => {
+      const [name, num, jobRaw] = l.split(/[,;\t]/).map(s => (s || "").trim());
+      const ph = normPhone(num), job = (jobRaw || "").toLowerCase();
+      if (!name || !ph || !["technician", "engineer", "manager"].includes(job)) bad.push(l); else rows.push({ name, ph, job });
+    });
+    if (bad.length) return toast("Check these lines (name, WhatsApp number, technician/engineer/manager):\n" + bad.join("\n"), true);
+    if (!rows.length) return toast("Paste at least one line.", true);
+    const known = new Set(people.map(p => p.phone));
+    const pin = await adminPin(`Adding ${rows.length} people`); if (!pin) return;
+    const b = $("#bulku button"); b.disabled = true;
+    const done = [];
+    try {
+      for (const x of rows) {
+        if (known.has(x.ph)) { done.push({ name: x.name, skip: true }); continue; }
+        const r = await q(sb.rpc("admin_create_user_pin", { p_phone: x.ph, p_name: x.name, p_role: x.job === "manager" ? "admin" : "operator",
+          p_is_dc: true, p_site: S.site || null, p_password: null, p_job: x.job === "manager" ? "supervisor" : x.job, p_pin: pin }));
+        if (!r.ok) { toast(r.error, true); break; }
+        done.push({ ...r, name: r.name || x.name, phone: r.phone || x.ph });
+      }
+    } finally { b.disabled = false; }
+    await refreshPeople();
+    $("#bu_out").innerHTML = `<div class="small muted" style="margin:8px 0">Accounts created. Tap each button to open WhatsApp with that person's login ready to send. The passwords are shown only now.</div>
+      <div class="tw"><table class="t"><tr><th>Name</th><th>WhatsApp</th><th>Temporary password</th><th></th></tr>
+      ${done.map(r => r.skip ? `<tr><td>${esc(r.name)}</td><td colspan="3" class="muted">already has an account — use Reset password on the list below</td></tr>`
+        : `<tr><td>${esc(r.name)}</td><td>${esc(showPhone(r.phone))}</td><td style="font-family:monospace">${esc(r.password)}</td>
+           <td><a class="btn sm pri" target="_blank" rel="noopener" href="https://wa.me/${esc(r.phone)}?text=${encodeURIComponent(loginMsg(r))}">💬 Send on WhatsApp</a></td></tr>`).join("")}</table></div>`;
+    $("#bu_txt").value = "";
   };
   $$("[data-reset]").forEach(b => b.onclick = async () => {
     const p = people.find(x => x.id === b.dataset.reset);
@@ -1413,8 +1465,10 @@ async function viewAdmin() {
   $$("[data-del]").forEach(b => b.onclick = async () => {
     const p = people.find(x => x.id === b.dataset.del);
     if (!confirm(`Remove ${p.full_name} (${showPhone(p.phone)})?\nIf they have checklists or MFA entries, the account is switched off instead so the logs keep their name.`)) return;
-    const r = await q(sb.rpc("admin_remove_user", { p_id: p.id }));
-    toast(r === "deleted" ? "Account deleted" : "Account switched off — logs kept"); await refreshPeople(); route();
+    const pin = await adminPin(`Removing ${p.full_name}`); if (!pin) return;
+    const res = await q(sb.rpc("admin_remove_user_pin", { p_id: p.id, p_pin: pin }));
+    if (!res.ok) return toast(res.error, true);
+    toast(res.result === "deleted" ? "Account deleted" : "Account switched off — logs kept"); await refreshPeople(); route();
   });
   $$("[data-item-row]").forEach(tr => $$("[data-f]", tr).forEach(inp => inp.onchange = async () => {
     const id = tr.dataset.itemRow;
