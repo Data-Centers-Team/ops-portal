@@ -73,11 +73,46 @@ function csvDownload(name, rows) {
 function printHTML(html) { $("#print").innerHTML = html; setTimeout(() => window.print(), 300); }
 
 /* ---------------- photos ---------------- */
-async function shrinkPhoto(file, label) {
+// Same rules as the original Daily Checklist: low resolution, camera only, at most 3 per item.
+const PHOTO_MAX_EDGE = 480, PHOTO_QUALITY = 0.5, PHOTO_MAX_PER_ITEM = 3, PHOTO_MAX_AGE_MIN = 3;
+function exifTakenAt(buf) {
+  try {
+    const v = new DataView(buf);
+    if (v.getUint16(0) !== 0xFFD8) return null;
+    let off = 2;
+    while (off + 4 < v.byteLength) {
+      const marker = v.getUint16(off), len = v.getUint16(off + 2);
+      if (marker === 0xFFE1 && v.getUint32(off + 4) === 0x45786966) {
+        const tiff = off + 10, le = v.getUint16(tiff) === 0x4949;
+        const u16 = o => v.getUint16(o, le), u32 = o => v.getUint32(o, le);
+        const readStr = (o, n) => { let t = ""; for (let i = 0; i < n; i++) { const c = v.getUint8(o + i); if (!c) break; t += String.fromCharCode(c); } return t; };
+        const findTag = (ifd, tag) => { const n = u16(ifd); for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; if (u16(e) === tag) return e; } return null; };
+        const ifd0 = tiff + u32(tiff + 4);
+        let str = null;
+        const exifPtr = findTag(ifd0, 0x8769);
+        if (exifPtr) { const e = findTag(tiff + u32(exifPtr + 8), 0x9003); if (e) str = readStr(tiff + u32(e + 8), 19); }
+        if (!str) { const e = findTag(ifd0, 0x0132); if (e) str = readStr(tiff + u32(e + 8), 19); }
+        const m = str && str.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+        return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+      }
+      if ((marker & 0xFF00) !== 0xFF00 || marker === 0xFFDA) break;
+      off += 2 + len;
+    }
+  } catch (e) {}
+  return null;
+}
+async function isFreshCameraShot(file) {
+  const limit = PHOTO_MAX_AGE_MIN * 60 * 1000, now = Date.now();
+  let taken = null;
+  try { taken = exifTakenAt(await file.slice(0, 256 * 1024).arrayBuffer()); } catch (e) {}
+  if (taken) return Math.abs(now - taken.getTime()) <= limit;
+  return !!file.lastModified && Math.abs(now - file.lastModified) <= limit;
+}
+async function shrinkPhoto(file, label, opt) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
-    let max = 1024, qual = 0.6, out = "";
+    let max = (opt && opt.max) || 1024, qual = (opt && opt.qual) || 0.6, out = "";
     for (let tries = 0; tries < 5; tries++) {
       const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
       const w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
@@ -95,8 +130,8 @@ async function shrinkPhoto(file, label) {
     return out;
   } finally { URL.revokeObjectURL(url); }
 }
-async function savePhoto(file, kind, label) {
-  const data = await shrinkPhoto(file, label);
+async function savePhoto(file, kind, label, opt) {
+  const data = await shrinkPhoto(file, label, opt);
   const row = await q(sb.from("photos").insert({ kind, data }).select("id").single());
   return { id: row.id, data };
 }
@@ -423,7 +458,8 @@ async function viewRun(id) {
     q(sb.from("checklist_results").select("*").eq("run_id", id)),
     sb.from("tool_issues").select("*").eq("run_id", id).order("id").then(r => r.data || [])]);
   const R = {}; results.forEach(r => R[r.item_id] = r);
-  await loadPhotos(results.map(r => r.photo_id));
+  await loadPhotos(results.flatMap(r => r.photo_ids && r.photo_ids.length ? r.photo_ids : [r.photo_id]));
+  const pidsOf = r => (r.photo_ids && r.photo_ids.length ? r.photo_ids : r.photo_id ? [r.photo_id] : []);
   const locked = !!run.signed_at && !isAdmin();
   const editable = canEdit() && !locked && (run.created_by === S.user.id || isAdmin());
   const areas = [...new Set(items.map(i => i.area))];
@@ -433,15 +469,15 @@ async function viewRun(id) {
     const r = R[it.id] || {};
     const cls = r.ok === true ? "okk" : r.ok === false ? "bad" : "";
     const ctl = it.kind === "check"
-      ? `<div class="seg"><button class="y ${r.ok === true ? "on" : ""}" data-ok="1" ${editable ? "" : "disabled"}>✓ OK</button><button class="n ${r.ok === false ? "on" : ""}" data-ok="0" ${editable ? "" : "disabled"}>✗ Not OK</button></div>`
+      ? `<div class="seg"><button class="y ${r.ok === true ? "on" : ""}" data-ok="1" ${editable ? "" : "disabled"}>✓ Accepted<span class="ar"> مقبول</span></button><button class="n ${r.ok === false ? "on" : ""}" data-ok="0" ${editable ? "" : "disabled"}>✗ Faulty<span class="ar"> معطل</span></button></div>`
       : `<input class="read ${r.ok === true ? "okv" : r.ok === false ? "badv" : ""}" type="number" inputmode="decimal" step="any" value="${r.value ?? ""}" placeholder="—" ${editable ? "" : "disabled"}>
          <span class="range">${esc(it.unit || "")}${it.min_ok !== null || it.max_ok !== null ? ` · ok ${it.min_ok ?? "…"}–${it.max_ok ?? "…"}` : ""}</span>`;
-    const ph = r.photo_id && photoCache[r.photo_id] ? `<img class="thumb" src="${photoCache[r.photo_id]}" alt="">` : "";
+    const ph = pidsOf(r).filter(id => photoCache[id]).map(id => `<img class="thumb" src="${photoCache[id]}" alt="">`).join("");
     return `<div class="item ${cls}" data-item="${it.id}">
       <div class="ttl">${esc(it.title)}${it.title_ar ? `<span class="ar">${esc(it.title_ar)}</span>` : ""}${it.photo_required ? `<span class="req">📷 photo required</span>` : PH.has(it.id) ? `<span class="req">📷 photo this shift</span>` : ""}</div>
       <div class="ctl">${ctl}</div>
-      <div class="extra"><input type="text" class="note" placeholder="Note (optional)" value="${esc(r.note || "")}" ${editable ? "" : "disabled"}>
-        ${editable ? camButton('class="camin"') : ""}<span class="ph">${ph}</span></div></div>`;
+      <div class="extra"><input type="text" class="note" placeholder="Remarks (optional) / ملاحظات (اختياري)" value="${esc(r.note || "")}" ${editable ? "" : "disabled"}>
+        ${editable && pidsOf(r).length < PHOTO_MAX_PER_ITEM ? camButton('class="camin"') : ""}<span class="ph">${ph}</span></div></div>`;
   };
   $("#view").innerHTML = `<div class="row"><a href="#check" class="btn sm">← Back</a><div class="grow"></div>
       <button class="btn sm" id="prt">🖨 Print / PDF</button>${isAdmin() ? `<button class="btn sm danger" id="del">Delete</button>` : ""}</div>
@@ -458,7 +494,7 @@ async function viewRun(id) {
   const prog = () => {
     const done = items.filter(i => R[i.id] && R[i.id].ok !== null && R[i.id].ok !== undefined).length;
     const bad = items.filter(i => R[i.id] && R[i.id].ok === false).length;
-    $("#prog").innerHTML = `${done}/${items.length} done${bad ? ` · <b style="color:var(--bad)">${bad} not OK</b>` : ""}`;
+    $("#prog").innerHTML = `${done}/${items.length} done${bad ? ` · <b style="color:var(--bad)">${bad} faulty</b>` : ""}`;
   };
   prog();
   const save = async (itemId, patch, el) => {
@@ -471,7 +507,7 @@ async function viewRun(id) {
     if (row.ok === false) box.classList.add("bad");
     const rd = $(".read", box);
     if (rd) { rd.classList.toggle("okv", row.ok === true); rd.classList.toggle("badv", row.ok === false); }
-    if (row.ok === false && before !== false) toast("⚠ Logged as an issue on the Issues board");
+    if (row.ok === false && before !== false) toast("⚠ Faulty: logged as an issue on the Issues board");
     prog();
   };
   if (editable) $$(".item").forEach(box => {
@@ -486,14 +522,20 @@ async function viewRun(id) {
     const cam = $(".camin", box);
     if (cam) cam.onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
+      e.target.value = "";
+      const cur = pidsOf(R[itemId] || {});
+      if (cur.length >= PHOTO_MAX_PER_ITEM) return toast(`Up to ${PHOTO_MAX_PER_ITEM} photos per item. / حتى ${PHOTO_MAX_PER_ITEM} صور لكل بند.`, true);
+      if (!(await isFreshCameraShot(f))) return toast("Only photos taken now with the camera are allowed. / يُسمح فقط بالصور الملتقطة الآن بالكاميرا.", true);
       toast("Saving photo…");
       const it = items.find(i => i.id === itemId);
-      const p = await savePhoto(f, "checklist", `${run.site} · ${it.title}`);
+      const p = await savePhoto(f, "checklist", `${run.site} · ${it.title}`, { max: PHOTO_MAX_EDGE, qual: PHOTO_QUALITY });
       photoCache[p.id] = p.data;
-      await save(itemId, { photo_id: p.id }, box);
-      $(".ph", box).innerHTML = `<img class="thumb" src="${p.data}" alt="">`;
-      $(".ph img", box).onclick = () => showImg(p.data);
-      e.target.value = "";
+      const ids = [...cur, p.id];
+      await save(itemId, { photo_ids: ids, photo_id: ids[0] }, box);
+      R[itemId] = Object.assign(R[itemId] || {}, { photo_ids: ids, photo_id: ids[0] });
+      $(".ph", box).innerHTML = ids.filter(id => photoCache[id]).map(id => `<img class="thumb" src="${photoCache[id]}" alt="">`).join("");
+      $$(".ph img", box).forEach(img => img.onclick = () => showImg(img.src));
+      if (ids.length >= PHOTO_MAX_PER_ITEM) { const c = $(".cam", box); if (c) c.remove(); }
     };
   });
   $$(".ph img").forEach(img => img.onclick = () => showImg(img.src));
@@ -529,11 +571,11 @@ function printRun(run, items, R, PH, tools) {
   printHTML(`<h1>${esc(BRAND())} — ${run.kind === "engineer_round" ? "Engineer Monthly Round" : "Daily Checklist"}</h1>
     <div class="meta">Site: <b>${esc(siteName(run.site))}</b> · ${run.kind === "engineer_round" ? "Month: <b>" + esc((run.round_month || "").slice(0, 7)) + "</b>" : "Shift: <b>" + esc(run.shift) + "</b>"} · On duty: <b>${esc(run.tech_name)}</b> · Mobile: <b>${esc(showPhone(run.tech_phone) || "")}</b><br>
     Started: ${fmtDT(run.started_at)} · ${run.signed_at ? "Signed: " + fmtDT(run.signed_at) : "NOT SIGNED"}</div>
-    <table><tr><th>Area</th><th>Item</th><th>Result</th><th>Value</th><th>Note</th><th>Photo</th></tr>
+    <table><tr><th>Area</th><th>Item</th><th>Result</th><th>Value</th><th>Remarks</th><th>Photos</th></tr>
     ${items.map(i => { const r = R[i.id] || {}; return `<tr><td>${esc(i.area)}</td><td>${esc(i.title)}</td>
-      <td>${r.ok === true ? "OK" : r.ok === false ? "<b>NOT OK</b>" : "—"}</td>
+      <td>${r.ok === true ? "Accepted" : r.ok === false ? "<b>FAULTY</b>" : "—"}</td>
       <td>${r.value ?? ""} ${r.value !== null && r.value !== undefined ? esc(i.unit || "") : ""}</td><td>${esc(r.note || "")}</td>
-      <td>${r.photo_id && photoCache[r.photo_id] ? `<img src="${photoCache[r.photo_id]}">` : PH.has(i.id) ? "<b>MISSING</b>" : ""}</td></tr>`; }).join("")}</table>
+      <td>${(() => { const ids = (r.photo_ids && r.photo_ids.length ? r.photo_ids : r.photo_id ? [r.photo_id] : []).filter(id => photoCache[id]); return ids.length ? ids.map(id => `<img src="${photoCache[id]}">`).join(" ") : PH.has(i.id) ? "<b>MISSING</b>" : ""; })()}</td></tr>`; }).join("")}</table>
     <h2 style="margin-top:16px">Tool issues (laptop / Fluke / other)</h2>
     ${tools.length ? `<table><tr><th>#</th><th>Time</th><th>Tool</th><th>Tool ID</th><th>Condition</th><th>Description</th><th>Reported by</th><th>Status</th></tr>
       ${tools.map((x, n) => `<tr><td>${n + 1}</td><td>${fmtDT(x.created_at)}</td><td>${esc(TOOLS[x.tool][1])}</td><td>${esc(x.tool_tag || "")}</td><td>${esc(TCOND[x.condition][1])}</td><td dir="auto">${esc(x.description)}</td><td>${esc(x.reporter_name || "")}</td><td>${x.status === "closed" ? "Closed" : "Open"}</td></tr>`).join("")}</table>` : `<p>No tool issues reported on this checklist.</p>`}
@@ -1220,7 +1262,7 @@ async function viewKpi() {
   const on = k.open_now || {};
   const html = `<div class="tiles">
       ${tile((k.coverage_pct ?? 0) + "%", `Checklist coverage · ${k.runs_signed} signed of ${k.days * k.sites} site-days`, k.coverage_pct >= 95 ? "good" : k.coverage_pct >= 80 ? "warn" : "bad")}
-      ${tile((k.pass_pct ?? "–") + (k.pass_pct !== null ? "%" : ""), `Checks & readings OK · ${k.readings_bad + k.checks_bad} not OK`, k.pass_pct >= 98 ? "good" : "warn")}
+      ${tile((k.pass_pct ?? "–") + (k.pass_pct !== null ? "%" : ""), `Checks accepted · ${k.readings_bad + k.checks_bad} faulty`, k.pass_pct >= 98 ? "good" : "warn")}
       ${tile(k.readings_bad, `Readings out of range (of ${k.readings})`, k.readings_bad ? "bad" : "good")}
       ${tile(k.photos, "Photo evidence captured")}
       ${tile(on.total || 0, `Open issues now · ${on.critical || 0} critical · ${on.high || 0} high`, (on.critical || on.high) ? "bad" : "good")}
@@ -1236,7 +1278,7 @@ async function viewKpi() {
     </div>
     <div class="spacer"></div>
     <div class="chart"><h3>Daily activity</h3>${barsChart(k.daily)}
-      <div class="legend"><span><i style="background:#1d8a4b"></i>Checklists signed</span><span><i style="background:#c62828"></i>Not OK / out of range</span><span><i style="background:#e8771e"></i>Issues opened</span><span><i style="background:#2563eb"></i>MFA operations</span></div></div>
+      <div class="legend"><span><i style="background:#1d8a4b"></i>Checklists signed</span><span><i style="background:#c62828"></i>Faulty / out of range</span><span><i style="background:#e8771e"></i>Issues opened</span><span><i style="background:#2563eb"></i>MFA operations</span></div></div>
     <div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">
       ${(k.series || []).map(s => `<div class="chart"><h3>${esc(s.title)} <span class="muted small">${esc(s.unit || "")} · ok ${s.min_ok ?? "…"}–${s.max_ok ?? "…"}</span></h3>${lineChart(s, k.daily.map(d => d.d))}</div>`).join("")}
     </div>
@@ -1392,7 +1434,7 @@ async function viewAdmin() {
     <div class="card"><div class="row" style="align-items:flex-end">
       <label class="f">Month<input type="month" id="mpm" value="${addDays(dayStr().slice(0, 8) + "01", -1).slice(0, 7)}"></label>
       <button class="btn" id="mpv">👁 Preview / print</button><button class="btn pri" id="mps">✉ Send now</button></div>
-      <div class="small muted">Sent by itself on the 1st of every month at 08:00 to: <b>${esc(st.report_emails || "—")}</b>. Holds shift presence with technician names and mobiles, missing shifts, the engineer round, items not OK, room photo coverage, the MFA register and changes.</div>
+      <div class="small muted">Sent by itself on the 1st of every month at 08:00 to: <b>${esc(st.report_emails || "—")}</b>. Holds shift presence with technician names and mobiles, missing shifts, the engineer round, faulty items, room photo coverage, the MFA register and changes.</div>
       <div class="small" id="mplog" style="margin-top:6px"></div></div>
 
     <h2>Database space</h2>
@@ -1558,7 +1600,7 @@ function itemRow(i) {
     <td><input type="number" data-f="sort" value="${i.sort ?? ""}" style="width:64px"></td>
     <td><input type="text" data-f="area" value="${esc(i.area || "")}" placeholder="Area" style="width:150px"><input type="text" data-f="area_ar" dir="rtl" value="${esc(i.area_ar || "")}" placeholder="المنطقة (عربي)" style="width:150px;margin-top:4px"></td>
     <td><input type="text" data-f="title" value="${esc(i.title || "")}" placeholder="${i.id === "new" ? "＋ New item — type and press Enter" : ""}" style="min-width:220px"><input type="text" data-f="title_ar" dir="rtl" value="${esc(i.title_ar || "")}" placeholder="البند (عربي)" style="min-width:220px;margin-top:4px"></td>
-    <td><select data-f="kind"><option value="check" ${i.kind === "check" ? "selected" : ""}>OK / not OK</option><option value="reading" ${i.kind === "reading" ? "selected" : ""}>Reading</option></select></td>
+    <td><select data-f="kind"><option value="check" ${i.kind === "check" ? "selected" : ""}>Accepted / Faulty</option><option value="reading" ${i.kind === "reading" ? "selected" : ""}>Reading</option></select></td>
     <td><input type="text" data-f="unit" value="${esc(i.unit || "")}" style="width:60px"></td>
     <td><input type="number" step="any" data-f="min_ok" value="${i.min_ok ?? ""}" style="width:70px"></td>
     <td><input type="number" step="any" data-f="max_ok" value="${i.max_ok ?? ""}" style="width:70px"></td>
