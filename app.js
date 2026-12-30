@@ -72,6 +72,16 @@ function csvDownload(name, rows) {
 }
 function printHTML(html) { $("#print").innerHTML = html; setTimeout(() => window.print(), 300); }
 
+function askText(q_en, q_ar, val) {
+  return new Promise(res => {
+    const m = modal(`<h2 style="margin-top:0">${esc(q_en)}</h2>${q_ar ? `<div class="ar" style="margin-bottom:10px">${esc(q_ar)}</div>` : ""}
+      <form id="atf"><input type="text" id="atv" required value="${esc(val || "")}" style="width:100%" placeholder="e.g. Fan 4">
+      <div class="row" style="margin-top:12px"><button type="button" class="btn" id="atx">Cancel</button><div class="grow"></div><button class="btn pri">Save</button></div></form>`);
+    setTimeout(() => $("#atv", m).focus(), 50);
+    $("#atx", m).onclick = () => { closeModal(); res(null); };
+    $("#atf", m).onsubmit = e => { e.preventDefault(); const v = $("#atv", m).value.trim(); closeModal(); res(v || null); };
+  });
+}
 /* ---------------- photos ---------------- */
 // Same rules as the original Daily Checklist: low resolution, camera only, at most 3 per item.
 const PHOTO_MAX_EDGE = 480, PHOTO_QUALITY = 0.5, PHOTO_MAX_PER_ITEM = 3, PHOTO_MAX_AGE_MIN = 3;
@@ -513,6 +523,14 @@ async function viewRun(id) {
   if (editable) $$(".item").forEach(box => {
     const itemId = +box.dataset.item;
     $$("[data-ok]", box).forEach(b => b.onclick = async () => {
+      const it = items.find(i => i.id === itemId) || {};
+      if (b.dataset.ok === "0" && it.bad_ask) {
+        const ans = await askText(it.bad_ask, it.bad_ask_ar, (R[itemId] || {}).note || "");
+        if (!ans) return;
+        $(".note", box).value = ans;
+        $$("[data-ok]", box).forEach(x => x.classList.remove("on")); b.classList.add("on");
+        return save(itemId, { ok: false, note: ans }, box);
+      }
       $$("[data-ok]", box).forEach(x => x.classList.remove("on")); b.classList.add("on");
       await save(itemId, { ok: b.dataset.ok === "1" }, box);
     });
@@ -541,6 +559,12 @@ async function viewRun(id) {
   $$(".ph img").forEach(img => img.onclick = () => showImg(img.src));
   const sign = $("#sign");
   if (sign) sign.onclick = async () => {
+    const noName = items.filter(i => i.bad_ask && (R[i.id] || {}).ok === false && !((R[i.id] || {}).note || "").trim());
+    if (noName.length) {
+      noName.forEach(i => $(`.item[data-item="${i.id}"]`).classList.add("miss"));
+      $(`.item[data-item="${noName[0].id}"]`).scrollIntoView({ block: "center" });
+      return toast(`${noName[0].bad_ask} / ${noName[0].bad_ask_ar || ""}`, true);
+    }
     if (!S.hasPin) return pinView(false);
     const pin = await pinPrompt("Sign & lock checklist", `Signing as <b>${esc(run.tech_name)}</b>. Enter your personal PIN. / التوقيع باسم ${esc(run.tech_name)}. أدخل رقمك السري.`);
     if (!pin) return;
