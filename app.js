@@ -469,7 +469,7 @@ async function viewRun(id) {
     const r = R[it.id] || {};
     const cls = r.ok === true ? "okk" : r.ok === false ? "bad" : "";
     const ctl = it.kind === "check"
-      ? `<div class="seg"><button class="y ${r.ok === true ? "on" : ""}" data-ok="1" ${editable ? "" : "disabled"}>✓ Accepted<span class="ar"> مقبول</span></button><button class="n ${r.ok === false ? "on" : ""}" data-ok="0" ${editable ? "" : "disabled"}>✗ Faulty<span class="ar"> معطل</span></button></div>`
+      ? `<div class="seg"><button class="y ${r.ok === true ? "on" : ""}" data-ok="1" ${editable ? "" : "disabled"}>✓ ${esc(it.ok_label || "Accepted")}<span class="ar"> ${esc(it.ok_label_ar || "مقبول")}</span></button><button class="n ${r.ok === false ? "on" : ""}" data-ok="0" ${editable ? "" : "disabled"}>✗ ${esc(it.bad_label || "Faulty")}<span class="ar"> ${esc(it.bad_label_ar || "معطل")}</span></button></div>`
       : `<input class="read ${r.ok === true ? "okv" : r.ok === false ? "badv" : ""}" type="number" inputmode="decimal" step="any" value="${r.value ?? ""}" placeholder="—" ${editable ? "" : "disabled"}>
          <span class="range">${esc(it.unit || "")}${it.min_ok !== null || it.max_ok !== null ? ` · ok ${it.min_ok ?? "…"}–${it.max_ok ?? "…"}` : ""}</span>`;
     const ph = pidsOf(r).filter(id => photoCache[id]).map(id => `<img class="thumb" src="${photoCache[id]}" alt="">`).join("");
@@ -494,7 +494,7 @@ async function viewRun(id) {
   const prog = () => {
     const done = items.filter(i => R[i.id] && R[i.id].ok !== null && R[i.id].ok !== undefined).length;
     const bad = items.filter(i => R[i.id] && R[i.id].ok === false).length;
-    $("#prog").innerHTML = `${done}/${items.length} done${bad ? ` · <b style="color:var(--bad)">${bad} faulty</b>` : ""}`;
+    $("#prog").innerHTML = `${done}/${items.length} done${bad ? ` · <b style="color:var(--bad)">${bad} need${bad === 1 ? "s" : ""} action</b>` : ""}`;
   };
   prog();
   const save = async (itemId, patch, el) => {
@@ -507,7 +507,7 @@ async function viewRun(id) {
     if (row.ok === false) box.classList.add("bad");
     const rd = $(".read", box);
     if (rd) { rd.classList.toggle("okv", row.ok === true); rd.classList.toggle("badv", row.ok === false); }
-    if (row.ok === false && before !== false) toast("⚠ Faulty: logged as an issue on the Issues board");
+    if (row.ok === false && before !== false) { const it0 = items.find(i => i.id === itemId) || {}; toast(`⚠ ${it0.bad_label || "Faulty"}: logged as an issue on the Issues board`); }
     prog();
   };
   if (editable) $$(".item").forEach(box => {
@@ -573,7 +573,7 @@ function printRun(run, items, R, PH, tools) {
     Started: ${fmtDT(run.started_at)} · ${run.signed_at ? "Signed: " + fmtDT(run.signed_at) : "NOT SIGNED"}</div>
     <table><tr><th>Area</th><th>Item</th><th>Result</th><th>Value</th><th>Remarks</th><th>Photos</th></tr>
     ${items.map(i => { const r = R[i.id] || {}; return `<tr><td>${esc(i.area)}</td><td>${esc(i.title)}</td>
-      <td>${r.ok === true ? "Accepted" : r.ok === false ? "<b>FAULTY</b>" : "—"}</td>
+      <td>${r.ok === true ? esc(i.ok_label || "Accepted") : r.ok === false ? `<b>${esc((i.bad_label || "Faulty").toUpperCase())}</b>` : "—"}</td>
       <td>${r.value ?? ""} ${r.value !== null && r.value !== undefined ? esc(i.unit || "") : ""}</td><td>${esc(r.note || "")}</td>
       <td>${(() => { const ids = (r.photo_ids && r.photo_ids.length ? r.photo_ids : r.photo_id ? [r.photo_id] : []).filter(id => photoCache[id]); return ids.length ? ids.map(id => `<img src="${photoCache[id]}">`).join(" ") : PH.has(i.id) ? "<b>MISSING</b>" : ""; })()}</td></tr>`; }).join("")}</table>
     <h2 style="margin-top:16px">Tool issues (laptop / Fluke / other)</h2>
